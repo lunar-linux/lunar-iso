@@ -9,27 +9,6 @@ SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 mode="${1:-bootstrap}"
 declare -a modules=()
 
-resolve_source_url()
-{
-  local raw_url="$1"
-  local source_name="$2"
-
-  case "$raw_url" in
-    *.tar|*.tar.gz|*.tgz|*.tar.bz2|*.tbz|*.tbz2|*.tar.xz|*.txz|*.tar.lz|*.tar.lzma|*.zip)
-      printf '%s\n' "$raw_url"
-      ;;
-    */"$source_name"|*"$source_name"?*)
-      printf '%s\n' "$raw_url"
-      ;;
-    */)
-      printf '%s%s\n' "$raw_url" "$source_name"
-      ;;
-    *)
-      printf '%s/%s\n' "$raw_url" "$source_name"
-      ;;
-  esac
-}
-
 case "$mode" in
   bootstrap)
     readarray -t modules < <(
@@ -71,14 +50,14 @@ for module in "${modules[@]}"; do
   fi
 
   for entry in "${entries[@]}"; do
-    source_name="${entry%%$'\t'*}"
-    raw_url="${entry#*$'\t'}"
-    if [ -z "$source_name" ] || [ -z "$raw_url" ] || [ "$raw_url" = "$entry" ]; then
+    IFS=$'\t' read -r -a fields <<< "$entry"
+    source_name="${fields[0]:-}"
+    urls=("${fields[@]:1}")
+    if [ -z "$source_name" ] || [ "${#urls[@]}" -eq 0 ]; then
       echo "[bootstrap] ERROR: $module has unresolved source metadata for ${source_name:-<unknown>}" >&2
       exit 1
     fi
-    url="$(resolve_source_url "$raw_url" "$source_name")"
     bootstrap_log "Downloading $module -> $source_name"
-    download_file "$url" "$ISO_SOURCE/spool/$source_name"
+    download_file "$ISO_SOURCE/spool/$source_name" "${urls[@]}"
   done
 done

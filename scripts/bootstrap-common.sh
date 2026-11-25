@@ -10,6 +10,8 @@ BOOTSTRAP_WORKDIR="${BOOTSTRAP_WORKDIR:-$ISO_TARGET/.bootstrap-work}"
 MOONBASE_ROOT="${MOONBASE_ROOT:-$ISO_TARGET/var/lib/lunar/moonbase/core}"
 # Same value lunar uses for $PLATFORM (optimize.lunar)
 MODULE_PLATFORM="${MODULE_PLATFORM:-$(printf '%s\n' "${ISO_ARCH:-$(uname -m)}" | sed 's/i[3456]86/x86/')}"
+# lunar's last-resort source cache, tried after a module's own mirrors
+BOOTSTRAP_LRESORT_URL="${BOOTSTRAP_LRESORT_URL:-http://download.lunar-linux.org/lunar/cache}"
 
 if [ -f "$ISO_SOURCE/conf/modules.bootstrap" ]; then
   # shellcheck disable=SC1091
@@ -68,22 +70,39 @@ ensure_dir()
   mkdir -p "$@"
 }
 
+fetch_url()
+{
+  if command -v wget >/dev/null 2>&1; then
+    wget --tries=3 --timeout=60 -O "$2" "$1"
+  else
+    curl -fL --retry 2 --connect-timeout 60 -o "$2" "$1"
+  fi
+}
+
+# download_file DEST URL...
+# Try each URL in order and keep the first one that downloads.
 download_file()
 {
-  local url="$1"
-  local dest="$2"
+  local dest="$1"
+  local url
+  shift
 
   if [ -f "$dest" ]; then
     return 0
   fi
 
   mkdir -p "$(dirname "$dest")"
-  if command -v wget >/dev/null 2>&1; then
-    wget -O "$dest.tmp" "$url"
-  else
-    curl -L -o "$dest.tmp" "$url"
-  fi
-  mv "$dest.tmp" "$dest"
+  for url in "$@"; do
+    if fetch_url "$url" "$dest.tmp"; then
+      mv "$dest.tmp" "$dest"
+      return 0
+    fi
+    rm -f "$dest.tmp"
+    bootstrap_log "Download failed: $url"
+  done
+
+  echo "[bootstrap] ERROR: could not download ${dest##*/} from any of: $*" >&2
+  return 1
 }
 
 module_dir()
@@ -176,7 +195,8 @@ load_module_metadata()
 
   details="$(module_file "$module" DETAILS)"
   depends_file="$(module_file "$module" DEPENDS)"
-  unset __module_depends VERSION SOURCE SOURCE2 SOURCE_URL SOURCE2_URL SOURCE_URL_FULL SOURCE_DIRECTORY BUILD_DIRECTORY PROFILE
+  # shellcheck disable=SC2046
+  unset __module_depends VERSION BUILD_DIRECTORY PROFILE $(compgen -v SOURCE || true)
   deps_snippet="$(extract_dependency_calls "$details")"
   if [ -f "$depends_file" ]; then
     deps_snippet="$deps_snippet
@@ -196,7 +216,7 @@ KERNEL_URL="https://cdn.kernel.org"
 SFORGE_URL="https://downloads.sourceforge.net/sourceforge"
 XFREE86_URL="http://ftp.xfree86.org/pub/XFree86"
 XORG_URL="https://www.x.org/releases"
-LRESORT_URL="http://download.lunar-linux.org/lunar/cache"
+LRESORT_URL="$BOOTSTRAP_LRESORT_URL"
 NVIDIA_URL="https://download.nvidia.com/XFree86"
 PATCH_URL="http://download.lunar-linux.org/lunar/patches/"
 MIRROR_URL="http://download.lunar-linux.org/lunar/mirrors/"
@@ -206,12 +226,14 @@ EOF
       printf '%s\n' "$deps_snippet"
       printf '%s\n' 'declare -p __module_depends 2>/dev/null || true'
       printf '%s\n' 'declare -p VERSION 2>/dev/null || true'
-      printf '%s\n' 'declare -p SOURCE 2>/dev/null || true'
-      printf '%s\n' 'declare -p SOURCE2 2>/dev/null || true'
-      printf '%s\n' 'declare -p SOURCE_URL 2>/dev/null || true'
-      printf '%s\n' 'declare -p SOURCE2_URL 2>/dev/null || true'
-      printf '%s\n' 'declare -p SOURCE_URL_FULL 2>/dev/null || true'
-      printf '%s\n' 'declare -p SOURCE_DIRECTORY 2>/dev/null || true'
+      # SOURCE, SOURCEn, their _URL/_URL_FULL mirror lists and SOURCE_DIRECTORY
+      cat <<'EOF'
+for __var in $(compgen -v SOURCE); do
+  if [[ "$__var" =~ ^SOURCE[0-9]*(_URL|_URL_FULL)?$ || "$__var" == SOURCE_DIRECTORY ]]; then
+    declare -p "$__var"
+  fi
+done
+EOF
       printf '%s\n' 'declare -p BUILD_DIRECTORY 2>/dev/null || true'
       printf '%s\n' 'declare -p PROFILE 2>/dev/null || true'
     } | bash | sed 's/^declare \(-[^ ]*\) /declare -g \1 /'
@@ -243,161 +265,90 @@ module_versions()
   printf '%s\n' "${VERSION:-unknown}"
 }
 
-module_sources()
+# Print the values of a scalar or array variable, one per line.
+_var_values()
 {
-  local module="$1"
-  local -a names=()
-  local declared
+  local decl
 
-  load_module_metadata "$module"
-  if declare -p SOURCE >/dev/null 2>&1; then
-    declared="$(declare -p SOURCE 2>/dev/null)"
-    if [[ "$declared" == declare\ -a* ]]; then
-      names=("${SOURCE[@]}")
-    elif [ -n "${SOURCE:-}" ]; then
-      names=($SOURCE)
-    fi
-  fi
-
-  if [ "${#names[@]}" -eq 0 ] && declare -p SOURCE_URL >/dev/null 2>&1; then
-    declared="$(declare -p SOURCE_URL 2>/dev/null)"
-    if [[ "$declared" == declare\ -a* ]]; then
-      local url
-      for url in "${SOURCE_URL[@]}"; do
-        names+=("${url##*/}")
-      done
-    elif [ -n "${SOURCE_URL:-}" ]; then
-      for url in $SOURCE_URL; do
-        names+=("${url##*/}")
-      done
-    fi
-  fi
-
-  if [ "${#names[@]}" -eq 0 ] && [ -n "${SOURCE_URL_FULL:-}" ]; then
-    names+=("${SOURCE_URL_FULL##*/}")
-  fi
-
-  if declare -p SOURCE2 >/dev/null 2>&1; then
-    declared="$(declare -p SOURCE2 2>/dev/null)"
-    if [[ "$declared" == declare\ -a* ]]; then
-      names+=("${SOURCE2[@]}")
-    elif [ -n "${SOURCE2:-}" ]; then
-      names+=($SOURCE2)
-    fi
-  fi
-
-  if [ "${#names[@]}" -gt 0 ]; then
-    printf '%s\n' "${names[@]}"
+  decl="$(declare -p "$1" 2>/dev/null)" || return 0
+  if [[ "$decl" == declare\ -a* ]]; then
+    local -n __values="$1"
+    printf '%s\n' "${__values[@]}"
+  elif [ -n "${!1}" ]; then
+    printf '%s\n' "${!1}"
   fi
 }
 
-module_source_urls()
+# Turn one SOURCEn_URL entry into the full URL of $source_name.
+resolve_source_url()
 {
-  local module="$1"
-  local -a urls=()
-  local declared
+  local raw_url="$1"
+  local source_name="$2"
 
-  load_module_metadata "$module"
-  if declare -p SOURCE_URL >/dev/null 2>&1; then
-    declared="$(declare -p SOURCE_URL 2>/dev/null)"
-    if [[ "$declared" == declare\ -a* ]]; then
-      urls=("${SOURCE_URL[@]}")
-    elif [ -n "${SOURCE_URL:-}" ]; then
-      urls=($SOURCE_URL)
-    fi
-  fi
-
-  if [ "${#urls[@]}" -eq 0 ] && [ -n "${SOURCE_URL_FULL:-}" ]; then
-    urls+=("$SOURCE_URL_FULL")
-  fi
-
-  if declare -p SOURCE2_URL >/dev/null 2>&1; then
-    declared="$(declare -p SOURCE2_URL 2>/dev/null)"
-    if [[ "$declared" == declare\ -a* ]]; then
-      urls+=("${SOURCE2_URL[@]}")
-    elif [ -n "${SOURCE2_URL:-}" ]; then
-      urls+=($SOURCE2_URL)
-    fi
-  fi
-
-  if [ "${#urls[@]}" -gt 0 ]; then
-    printf '%s\n' "${urls[@]}"
-  fi
+  case "$raw_url" in
+    *.tar|*.tar.gz|*.tgz|*.tar.bz2|*.tbz|*.tbz2|*.tar.xz|*.txz|*.tar.lz|*.tar.lzma|*.zip)
+      printf '%s\n' "$raw_url"
+      ;;
+    */"$source_name"|*"$source_name"?*)
+      printf '%s\n' "$raw_url"
+      ;;
+    */)
+      printf '%s%s\n' "$raw_url" "$source_name"
+      ;;
+    *)
+      printf '%s/%s\n' "$raw_url" "$source_name"
+      ;;
+  esac
 }
 
+# One line per source: NAME<TAB>URL<TAB>URL...
+# Follows lunar's download_module(): SOURCE, SOURCE2, ... up to the first
+# unset one. SOURCEn_URL[] lists alternative mirrors for that one file,
+# tried in order; SOURCEn_URL_FULL[] is used when there is no SOURCEn_URL.
+# LRESORT_URL is appended as the last resort. A source without any URL is
+# printed with no URL fields so the caller can report it.
 module_source_entries()
 {
   local module="$1"
-  local declared
-  local -a source_names=()
-  local -a source_urls=()
-  local -a source2_names=()
-  local -a source2_urls=()
-  local idx
+  local n var name url
+  local -a urls
 
   load_module_metadata "$module"
 
-  if declare -p SOURCE >/dev/null 2>&1; then
-    declared="$(declare -p SOURCE 2>/dev/null)"
-    if [[ "$declared" == declare\ -a* ]]; then
-      source_names=("${SOURCE[@]}")
-    elif [ -n "${SOURCE:-}" ]; then
-      source_names=($SOURCE)
+  for (( n = 1; ; n++ )); do
+    var=SOURCE
+    [ "$n" -eq 1 ] || var="SOURCE$n"
+    name="$(_var_values "$var" | head -n 1)"
+    if [ -z "$name" ] && [ "$n" -eq 1 ]; then
+      name="$(_var_values SOURCE_URL_FULL | head -n 1)"
+      name="${name##*/}"
     fi
-  fi
+    [ -n "$name" ] || break
 
-  if declare -p SOURCE_URL >/dev/null 2>&1; then
-    declared="$(declare -p SOURCE_URL 2>/dev/null)"
-    if [[ "$declared" == declare\ -a* ]]; then
-      source_urls=("${SOURCE_URL[@]}")
-    elif [ -n "${SOURCE_URL:-}" ]; then
-      source_urls=($SOURCE_URL)
+    urls=()
+    while read -r url; do
+      [ -z "$url" ] || urls+=("$(resolve_source_url "$url" "$name")")
+    done < <(_var_values "${var}_URL")
+    if [ "${#urls[@]}" -eq 0 ]; then
+      while read -r url; do
+        [ -z "$url" ] || urls+=("$url")
+      done < <(_var_values "${var}_URL_FULL")
     fi
-  fi
-
-  if [ "${#source_names[@]}" -eq 0 ] && [ -n "${SOURCE_URL_FULL:-}" ]; then
-    printf '%s\t%s\n' "${SOURCE_URL_FULL##*/}" "$SOURCE_URL_FULL"
-  else
-    for idx in "${!source_names[@]}"; do
-      if [ "${#source_urls[@]}" -eq "${#source_names[@]}" ] && [ "${#source_urls[@]}" -gt 0 ]; then
-        printf '%s\t%s\n' "${source_names[$idx]}" "${source_urls[$idx]}"
-      elif [ "${#source_urls[@]}" -gt 0 ]; then
-        printf '%s\t%s\n' "${source_names[$idx]}" "${source_urls[0]}"
-      elif [ -n "${SOURCE_URL_FULL:-}" ] && [ "${#source_names[@]}" -eq 1 ]; then
-        printf '%s\t%s\n' "${source_names[$idx]}" "$SOURCE_URL_FULL"
-      else
-        printf '%s\t%s\n' "${source_names[$idx]}" ""
-      fi
-    done
-  fi
-
-  if declare -p SOURCE2 >/dev/null 2>&1; then
-    declared="$(declare -p SOURCE2 2>/dev/null)"
-    if [[ "$declared" == declare\ -a* ]]; then
-      source2_names=("${SOURCE2[@]}")
-    elif [ -n "${SOURCE2:-}" ]; then
-      source2_names=($SOURCE2)
+    if [ "${#urls[@]}" -gt 0 ]; then
+      urls+=("$BOOTSTRAP_LRESORT_URL/$name")
     fi
-  fi
 
-  if declare -p SOURCE2_URL >/dev/null 2>&1; then
-    declared="$(declare -p SOURCE2_URL 2>/dev/null)"
-    if [[ "$declared" == declare\ -a* ]]; then
-      source2_urls=("${SOURCE2_URL[@]}")
-    elif [ -n "${SOURCE2_URL:-}" ]; then
-      source2_urls=($SOURCE2_URL)
+    printf '%s' "$name"
+    if [ "${#urls[@]}" -gt 0 ]; then
+      printf '\t%s' "${urls[@]}"
     fi
-  fi
-
-  for idx in "${!source2_names[@]}"; do
-    if [ "${#source2_urls[@]}" -eq "${#source2_names[@]}" ] && [ "${#source2_urls[@]}" -gt 0 ]; then
-      printf '%s\t%s\n' "${source2_names[$idx]}" "${source2_urls[$idx]}"
-    elif [ "${#source2_urls[@]}" -gt 0 ]; then
-      printf '%s\t%s\n' "${source2_names[$idx]}" "${source2_urls[0]}"
-    else
-      printf '%s\t%s\n' "${source2_names[$idx]}" ""
-    fi
+    printf '\n'
   done
+}
+
+module_sources()
+{
+  module_source_entries "$1" | cut -f1
 }
 
 module_has_payload_sources()
