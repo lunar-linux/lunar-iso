@@ -4,24 +4,40 @@
 # module it shadows. zlocal overrides are full module copies, so they go
 # stale as core moves on; lin then silently builds the old version (e.g.
 # downgrading glibc underneath binaries built against the newer one).
+# Like lunar, DETAILS.$PLATFORM always takes precedence over DETAILS.
 #
 # usage: check-zlocal-versions <moonbase dir>
 
 moonbase="${1:?usage: $0 <moonbase dir>}"
+platform="$(printf '%s\n' "${ISO_ARCH:-$(uname -m)}" | sed 's/i[3456]86/x86/')"
 
 get_version()
 {
   sed -n 's/^[[:space:]]*VERSION=//p' "$1" | head -n 1
 }
 
-status=0
-for details in "$moonbase"/zlocal/*/DETAILS; do
-  [ -f "$details" ] || continue
-  module="$(basename "$(dirname "$details")")"
-  core="$(find "$moonbase/core" -mindepth 2 -maxdepth 3 -type f -path "*/$module/DETAILS" | head -n 1)"
-  [ -n "$core" ] || continue
+# effective DETAILS file of a module directory
+details_of()
+{
+  if [ -f "$1/DETAILS.$platform" ]; then
+    printf '%s\n' "$1/DETAILS.$platform"
+  elif [ -f "$1/DETAILS" ]; then
+    printf '%s\n' "$1/DETAILS"
+  fi
+}
 
-  zver="$(get_version "$details")"
+status=0
+for zdir in "$moonbase"/zlocal/*/; do
+  zdir="${zdir%/}"
+  zdetails="$(details_of "$zdir")"
+  [ -n "$zdetails" ] || continue
+  module="$(basename "$zdir")"
+  core="$(find "$moonbase/core" -mindepth 2 -maxdepth 3 -type f \
+            \( -path "*/$module/DETAILS" -o -path "*/$module/DETAILS.$platform" \) | head -n 1)"
+  [ -n "$core" ] || continue
+  core="$(details_of "$(dirname "$core")")"
+
+  zver="$(get_version "$zdetails")"
   cver="$(get_version "$core")"
   if [ "$zver" != "$cver" ]; then
     echo "ERROR: zlocal/$module VERSION=$zver does not match core VERSION=$cver" >&2

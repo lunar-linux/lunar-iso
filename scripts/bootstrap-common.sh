@@ -8,6 +8,8 @@ set -euo pipefail
 BOOTSTRAP_PREFIX="${BOOTSTRAP_PREFIX:-$ISO_TARGET/tools}"
 BOOTSTRAP_WORKDIR="${BOOTSTRAP_WORKDIR:-$ISO_TARGET/.bootstrap-work}"
 MOONBASE_ROOT="${MOONBASE_ROOT:-$ISO_TARGET/var/lib/lunar/moonbase/core}"
+# Same value lunar uses for $PLATFORM (optimize.lunar)
+MODULE_PLATFORM="${MODULE_PLATFORM:-$(printf '%s\n' "${ISO_ARCH:-$(uname -m)}" | sed 's/i[3456]86/x86/')}"
 
 if [ -f "$ISO_SOURCE/conf/modules.bootstrap" ]; then
   # shellcheck disable=SC1091
@@ -89,9 +91,23 @@ module_dir()
   local module="$1"
   local path
 
-  path="$(find "$MOONBASE_ROOT" -mindepth 1 -maxdepth 4 -type f -path "*/$module/DETAILS" | head -n 1)"
+  path="$(find "$MOONBASE_ROOT" -mindepth 1 -maxdepth 4 -type f \
+            \( -path "*/$module/DETAILS" -o -path "*/$module/DETAILS.$MODULE_PLATFORM" \) | head -n 1)"
   [ -n "$path" ] || return 1
   dirname "$path"
+}
+
+# Path of a module file; like lunar, FILE.$PLATFORM always replaces FILE.
+module_file()
+{
+  local dir
+
+  dir="$(module_dir "$1")" || return 1
+  if [ -f "$dir/$2.$MODULE_PLATFORM" ]; then
+    printf '%s\n' "$dir/$2.$MODULE_PLATFORM"
+  else
+    printf '%s\n' "$dir/$2"
+  fi
 }
 
 module_exists()
@@ -158,8 +174,8 @@ load_module_metadata()
   local deps_snippet
   local assignment_snippet
 
-  details="$(module_dir "$module")/DETAILS"
-  depends_file="$(module_dir "$module")/DEPENDS"
+  details="$(module_file "$module" DETAILS)"
+  depends_file="$(module_file "$module" DEPENDS)"
   unset __module_depends VERSION SOURCE SOURCE2 SOURCE_URL SOURCE2_URL SOURCE_URL_FULL SOURCE_DIRECTORY BUILD_DIRECTORY PROFILE
   deps_snippet="$(extract_dependency_calls "$details")"
   if [ -f "$depends_file" ]; then

@@ -44,7 +44,9 @@ case "$mode" in
     while read -r path; do
       [ -n "$path" ] || continue
       modules+=("$(basename "$(dirname "$path")")")
-    done < <(find "$MOONBASE_ROOT" -mindepth 1 -maxdepth 3 -name DETAILS -print | sort)
+    done < <(find "$MOONBASE_ROOT" -mindepth 1 -maxdepth 3 -type f \
+               \( -name DETAILS -o -name "DETAILS.$MODULE_PLATFORM" \) -print |
+             sed 's:/DETAILS[^/]*$:/DETAILS:' | sort -u)
     ;;
   *)
     echo "Usage: $0 [bootstrap|all-core]" >&2
