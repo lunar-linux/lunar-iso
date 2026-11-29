@@ -19,6 +19,11 @@ ISO_ARCH:=$(shell arch)
 
 include $(ISO_SOURCE)/conf/config
 
+# The bootstrap scripts read BOOTSTRAP_JOBS from the environment. It is
+# exported below even when conf/config doesn't set it, which would export an
+# empty value and make them fall back to -j1 (ISO_MAKES isn't exported).
+BOOTSTRAP_JOBS ?= $(ISO_MAKES)
+
 $(ISO_SOURCE)/conf/config:
 	@echo First copy conf/config.in to conf/config and change the base
 	@echo parameters. Afterwards run make again.
