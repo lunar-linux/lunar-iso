@@ -102,106 +102,18 @@ transfer()
     fi
 
     # calculate the total so we can display progress
-    NUM=$(wc -l $PACKAGES_LIST | awk '{print $1}')
-    # add the number of times we call percent_msg, subtract 2 for lilo/grub
-    (( NUM = NUM + 10 - 2 ))
+    NUM=$(target_progress_steps)
 
     cd $TARGET
 
     (
-      percent_msg "Creating base LSB directories"
-      mkdir -p bin boot dev etc home lib mnt media
-      mkdir -p proc root sbin srv tmp usr var opt
-      mkdir -p sys
-      if [ `arch` == "x86_64" ]; then
-        ln -sf lib lib64
-        ln -sf lib usr/lib64
-      fi
-      mkdir -p usr/{bin,games,include,lib,libexec,local,sbin,share,src}
-      mkdir -p usr/share/{dict,doc,info,locale,man,misc,terminfo,zoneinfo}
-      mkdir -p usr/share/man/man{1,2,3,4,5,6,7,8}
-      ln -sf share/doc usr/doc
-      ln -sf share/man usr/man
-      ln -sf share/info usr/info
-      mkdir -p etc/lunar/local/depends
-      mkdir -p run/lock
-      ln -sf ../run var/run
-      ln -sf ../run/lock var/lock
-      mkdir -p var/log/lunar/{install,md5sum,compile,queue}
-      mkdir -p var/{cache,empty,lib,log,spool,state,tmp}
-      mkdir -p var/{cache,lib,log,spool,state}/lunar
-      mkdir -p var/state/discover
-      mkdir -p var/spool/mail
-      mkdir -p media/{cdrom0,cdrom1,floppy0,floppy1,mem0,mem1}
-      chmod 0700 root
-      chmod 1777 tmp var/tmp
+      target_base_dirs
+      target_install_packages
+      target_install_moonbase
+      target_finish
 
-      if [ -f /var/cache/lunar/aaa_base.tar.xz ]; then
-        percent_msg "Installing aaa_base: base directories and files"
-        tar xJf /var/cache/lunar/aaa_base.tar.xz 2> /dev/null
-      fi
-      if [ -f /var/cache/lunar/aaa_dev.tar.xz ]; then
-        percent_msg "Installing aaa_dev: device nodes"
-        tar xJf /var/cache/lunar/aaa_dev.tar.xz 2> /dev/null
-      fi
-
-      for LINE in $(cat $PACKAGES_LIST | grep -v -e '^lilo:' -e '^grub:' -e '^grub2:') ; do
-        MOD=$(echo $LINE | cut -d: -f1)
-        VER=$(echo $LINE | cut -d: -f4)
-        SIZ=$(echo $LINE | cut -d: -f5)
-        percent_msg "Installing $MOD-$VER ($SIZ)\n\n($(basename /var/cache/lunar/$MOD-$VER-*.tar.xz))"
-        transfer_package $MOD
-      done
-
-      percent_msg "Installing moonbase"
+      # installer-only settings
       (
-        cd $TARGET/var/lib/lunar
-        tar xjf $MOONBASE_TAR 2> /dev/null
-        tar j --list -f $MOONBASE_TAR | sed 's:^:/var/lib/lunar/:g' > $TARGET/var/log/lunar/install/moonbase-${ISO_DATE}
-        mkdir -p moonbase/zlocal
-      ) &> $LOG
-
-      # transfer sources
-      #percent_msg "Copying sources"
-      #cp /var/spool/lunar/* $TARGET/var/spool/lunar/
-
-      # setup list of installed packages etc.
-      percent_msg "Updating administrative files"
-      (
-        echo "moonbase:${ISO_DATE}:installed:${ISO_DATE}:37000KB" >> $TARGET/var/state/lunar/packages
-        cp $TARGET/var/state/lunar/packages $TARGET/var/state/lunar/packages.backup
-        cp /var/state/lunar/depends        $TARGET/var/state/lunar/
-        cp /var/state/lunar/depends.backup $TARGET/var/state/lunar/
-        chroot_run lsh create_module_index
-        chroot_run lsh create_depends_cache
-      ) &> $LOG
-      # more moonbase related stuff
-      percent_msg "Updating moonbase plugins"
-      chroot_run lsh update_plugins &> $LOG
-
-      # just to make sure
-      percent_msg "Running ldconfig"
-      chroot_run ldconfig &> $LOG
-
-      # pass through some of the configuration at this point:
-      percent_msg "Finishing up installation"
-      (
-        chroot_run systemd-machine-id-setup &> $LOG
-        chroot_run systemctl preset-all &> $LOG
-        chroot_run systemctl set-default multi-user.target &> $LOG
-        echo -e "KEYMAP=$KEYMAP\nFONT=$CONSOLEFONT" > $TARGET/etc/vconsole.conf
-        echo -e "LANG=${ILANG:-en_US.UTF-8}\nLC_ALL=${ILANG:-en_US.UTF-8}" > $TARGET/etc/locale.conf
-        [ -z "$EDITOR" ] || echo "export EDITOR=\"$EDITOR\"" > $TARGET/etc/profile.d/editor.rc
-
-        if [[ $TZ != UTC ]]
-        then
-          ln -fs /usr/share/zoneinfo/$TZ etc/localtime &> /dev/null
-        fi
-
-        # post-first-boot message:
-        cp /README $TARGET/root/README
-        cp $MOTD_FILE $TARGET/etc/motd
-
         # save proxies
         if [ -n "$HPROXY" -o -n "$FPROXY" -o -n "$NPROXY" ]; then
           (
@@ -212,43 +124,8 @@ transfer()
           ) > $TARGET/etc/profile.d/proxy.rc
         fi
 
-        if [ -e etc/fstab ]; then
-          cp etc/fstab etc/fstab-
-        fi
-
-        echo -e "$FSTAB" >> etc/fstab
         make_lilo_conf
         make_grub_conf
-
-        # some more missing files:
-        cp /etc/lsb-release $TARGET/etc/
-        cp /etc/os-release $TARGET/etc/
-        cp /etc/issue{,.net} $TARGET/etc/
-
-        # Some sane defaults
-        GCCVER=$(chroot_run lvu installed gcc | awk -F\. '{ print $1"_"$2 }')
-
-        cat <<EOF> $TARGET/etc/lunar/local/config
-  LUNAR_COMPILER="GCC_$GCCVER"
-    LUNAR_MODULE="lunar"
-LUNAR_ALIAS_UDEV="systemd"
-LUNAR_ALIAS_KMOD="kmod"
-LUNAR_ALIAS_KERNEL_HEADERS="kernel-headers"
-LUNAR_ALIAS_SSL="openssl"
-LUNAR_ALIAS_OSSL="openssl"
-EOF
-
-        # Disable services (user can choose to enable them using services menu)
-        rm -f $TARGET/etc/systemd/system/network.target.wants/wpa_supplicant.service
-        rm -f $TARGET/etc/systemd/system/sockets.target.wants/sshd.socket
-
-        # root user skel files
-        find $TARGET/etc/skel ! -type d | xargs -i cp '{}' $TARGET/root
-
-        # initialize the new machine:
-        touch $TARGET/var/log/{btmp,utmp,wtmp,lastlog}
-        chmod 0644 $TARGET/var/log/{utmp,wtmp,lastlog}
-        chmod 0600 $TARGET/var/log/btmp
 
         # Tell dracut to auto enable md devices if used during install
         if [ -e /proc/mdstat ]; then

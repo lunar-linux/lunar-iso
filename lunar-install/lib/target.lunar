@@ -1,0 +1,276 @@
+#!/bin/bash
+#############################################################
+#                                                           #
+# target.lunar - non-interactive steps that install Lunar   #
+#                onto $TARGET                               #
+#                                                           #
+#############################################################
+#                                                           #
+# This file is released under the GPLv2                     #
+#                                                           #
+#############################################################
+#
+# Shared by the interactive installer (transfer.lunar, kernel.lunar) and by
+# scripts/build-cloudimage. Nothing in here may call a dialog function.
+#
+# Inputs:
+#   TARGET         mounted root of the system being installed
+#   CACHE_DIR      package tarballs, aaa_base, kernels (default /var/cache/lunar)
+#   STATE_DIR      lunar state to copy depends from (default /var/state/lunar)
+#   PACKAGES_LIST  module:date:status:version:size lines to install
+#   KERNEL_LIST    kernel tarball list (name:version:description)
+#   MOONBASE_TAR   moonbase tarball
+#   RELEASE_ROOT   directory with etc/{lsb-release,os-release,issue,issue.net}
+#                  and README for the target (default /)
+#   ISO_DATE, LOG  as in the installer (LOG may be a file: always append)
+#   TARGET_EXCLUDE space separated modules not to install (besides the
+#                  bootloaders, which are installed on request only)
+#   NONINTERACTIVE 1 when no user is present (no prompts, progress to stdout)
+
+CACHE_DIR=${CACHE_DIR:-/var/cache/lunar}
+STATE_DIR=${STATE_DIR:-/var/state/lunar}
+RELEASE_ROOT=${RELEASE_ROOT:-/}
+
+# Report progress: the installer's gauge, or a plain line without a user.
+target_progress()
+{
+  if [ "$NONINTERACTIVE" != "1" ] && declare -F percent_msg > /dev/null; then
+    percent_msg "$1"
+  else
+    echo -e "-> $1" | head -n 1
+  fi
+}
+
+# part_dev DISK N - device name of partition N on DISK. Disks whose names
+# end in a digit (nvme0n1, mmcblk0, loop0) get a "p" before the number.
+part_dev()
+{
+  case "$1" in
+    *[0-9]) echo "${1}p$2" ;;
+    *)      echo "$1$2" ;;
+  esac
+}
+
+# disk_partition_hybrid DISK - wipe DISK and create the GPT layout used by
+# cloud images and unattended installs: 1 MiB BIOS boot partition (grub2
+# core image), 1 GiB EFI system partition (mounted at /boot, holds kernels
+# for both grub2 and systemd-boot) and an x86-64 root partition filling
+# the rest, last so that it can be grown.
+disk_partition_hybrid()
+{
+  sfdisk --quiet --wipe always "$1" << EOF
+label: gpt
+size=1MiB, type=21686148-6449-6E6F-744E-656564454649, name="bios-boot"
+size=1GiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name="esp"
+type=4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709, name="root"
+EOF
+}
+
+# Number of target_progress calls made for one installation, for the gauge.
+target_progress_steps()
+{
+  echo $(( $(wc -l < "$PACKAGES_LIST") + 8 ))
+}
+
+target_base_dirs()
+{
+  cd "$TARGET" || return 1
+  target_progress "Creating base LSB directories"
+  mkdir -p bin boot dev etc home lib mnt media
+  mkdir -p proc root sbin srv tmp usr var opt
+  mkdir -p sys
+  if [ "$(arch)" == "x86_64" ]; then
+    ln -sf lib lib64
+    ln -sf lib usr/lib64
+  fi
+  mkdir -p usr/{bin,games,include,lib,libexec,local,sbin,share,src}
+  mkdir -p usr/share/{dict,doc,info,locale,man,misc,terminfo,zoneinfo}
+  mkdir -p usr/share/man/man{1,2,3,4,5,6,7,8}
+  ln -sf share/doc usr/doc
+  ln -sf share/man usr/man
+  ln -sf share/info usr/info
+  mkdir -p etc/lunar/local/depends
+  mkdir -p run/lock
+  ln -sf ../run var/run
+  ln -sf ../run/lock var/lock
+  mkdir -p var/log/lunar/{install,md5sum,compile,queue}
+  mkdir -p var/{cache,empty,lib,log,spool,state,tmp}
+  mkdir -p var/{cache,lib,log,spool,state}/lunar
+  mkdir -p var/state/discover
+  mkdir -p var/spool/mail
+  mkdir -p media/{cdrom0,cdrom1,floppy0,floppy1,mem0,mem1}
+  chmod 0700 root
+  chmod 1777 tmp var/tmp
+}
+
+# target_install_package MODULE - unpack one cached package and register it
+target_install_package()
+{
+  local LINE MOD VER
+
+  LINE=$(grep "^$1:" "$PACKAGES_LIST" | head -n 1)
+  [ -n "$LINE" ] || return 1
+  MOD=$(echo "$LINE" | cut -d: -f1)
+  VER=$(echo "$LINE" | cut -d: -f4)
+  if ! ls "$CACHE_DIR"/"$MOD-$VER"-*.tar.xz > /dev/null 2>&1; then
+    echo "ERROR: no cached package for $MOD-$VER in $CACHE_DIR" >&2
+    return 1
+  fi
+  cp "$CACHE_DIR"/"$MOD-$VER"-*.tar.xz "$TARGET/var/cache/lunar/" || return 1
+  ( cd "$TARGET" && tar xJf "$TARGET"/var/cache/lunar/"$MOD-$VER"-*.tar.xz 2> /dev/null )
+  echo "$LINE" >> "$TARGET/var/state/lunar/packages"
+  cp "$TARGET/var/state/lunar/packages" "$TARGET/var/state/lunar/packages.backup"
+}
+
+# Base files plus every package in $PACKAGES_LIST, except the bootloaders
+# (installed on request) and $TARGET_EXCLUDE.
+target_install_packages()
+{
+  local LINE MOD VER SIZ
+
+  cd "$TARGET" || return 1
+  if [ -f "$CACHE_DIR/aaa_base.tar.xz" ]; then
+    target_progress "Installing aaa_base: base directories and files"
+    tar xJf "$CACHE_DIR/aaa_base.tar.xz" 2> /dev/null
+  fi
+  if [ -f "$CACHE_DIR/aaa_dev.tar.xz" ]; then
+    target_progress "Installing aaa_dev: device nodes"
+    tar xJf "$CACHE_DIR/aaa_dev.tar.xz" 2> /dev/null
+  fi
+
+  while read -r LINE; do
+    MOD=${LINE%%:*}
+    case "$MOD" in
+      lilo|grub|grub2|"") continue ;;
+    esac
+    if [[ " $TARGET_EXCLUDE " == *" $MOD "* ]]; then
+      target_progress "Skipping $MOD (excluded)"
+      continue
+    fi
+    VER=$(echo "$LINE" | cut -d: -f4)
+    SIZ=$(echo "$LINE" | cut -d: -f5)
+    target_progress "Installing $MOD-$VER ($SIZ)\n\n($(basename "$CACHE_DIR"/"$MOD-$VER"-*.tar.xz))"
+    target_install_package "$MOD" || return 1
+  done < "$PACKAGES_LIST"
+}
+
+# Moonbase, lunar's administrative files, plugins and the linker cache.
+target_install_moonbase()
+{
+  target_progress "Installing moonbase"
+  (
+    cd "$TARGET/var/lib/lunar" &&
+    tar xjf "$MOONBASE_TAR" 2> /dev/null &&
+    tar j --list -f "$MOONBASE_TAR" | sed 's:^:/var/lib/lunar/:g' > "$TARGET/var/log/lunar/install/moonbase-${ISO_DATE}" &&
+    mkdir -p moonbase/zlocal
+  ) >> $LOG 2>&1 || return 1
+
+  target_progress "Updating administrative files"
+  (
+    echo "moonbase:${ISO_DATE}:installed:${ISO_DATE}:37000KB" >> "$TARGET/var/state/lunar/packages"
+    cp "$TARGET/var/state/lunar/packages" "$TARGET/var/state/lunar/packages.backup"
+    cp "$STATE_DIR/depends"        "$TARGET/var/state/lunar/"
+    cp "$STATE_DIR/depends.backup" "$TARGET/var/state/lunar/"
+    chroot_run lsh create_module_index
+    chroot_run lsh create_depends_cache
+  ) >> $LOG 2>&1
+
+  target_progress "Updating moonbase plugins"
+  chroot_run lsh update_plugins >> $LOG 2>&1
+
+  target_progress "Running ldconfig"
+  chroot_run ldconfig >> $LOG 2>&1
+}
+
+# Settings every installed system gets. Uses KEYMAP, CONSOLEFONT, ILANG,
+# EDITOR, TZ and FSTAB (lines to append to /etc/fstab).
+target_finish()
+{
+  local GCCVER
+
+  cd "$TARGET" || return 1
+  target_progress "Finishing up installation"
+  chroot_run systemd-machine-id-setup >> $LOG 2>&1
+  chroot_run systemctl preset-all >> $LOG 2>&1
+  chroot_run systemctl set-default multi-user.target >> $LOG 2>&1
+  echo -e "KEYMAP=$KEYMAP\nFONT=$CONSOLEFONT" > "$TARGET/etc/vconsole.conf"
+  echo -e "LANG=${ILANG:-en_US.UTF-8}\nLC_ALL=${ILANG:-en_US.UTF-8}" > "$TARGET/etc/locale.conf"
+  [ -z "$EDITOR" ] || echo "export EDITOR=\"$EDITOR\"" > "$TARGET/etc/profile.d/editor.rc"
+
+  if [[ -n $TZ && $TZ != UTC ]]; then
+    ln -fs "/usr/share/zoneinfo/$TZ" etc/localtime &> /dev/null
+  fi
+
+  # post-first-boot message and release files
+  [ ! -f "$RELEASE_ROOT/README" ] || cp "$RELEASE_ROOT/README" "$TARGET/root/README"
+  [ -z "$MOTD_FILE" ] || [ ! -f "$MOTD_FILE" ] || cp "$MOTD_FILE" "$TARGET/etc/motd"
+  cp "$RELEASE_ROOT"/etc/{lsb-release,os-release,issue,issue.net} "$TARGET/etc/" 2> /dev/null
+
+  if [ -e etc/fstab ]; then
+    cp etc/fstab etc/fstab-
+  fi
+  [ -z "$FSTAB" ] || echo -e "$FSTAB" >> etc/fstab
+
+  # Some sane defaults
+  GCCVER=$(chroot_run lvu installed gcc | awk -F\. '{ print $1"_"$2 }')
+
+  cat << EOF > "$TARGET/etc/lunar/local/config"
+  LUNAR_COMPILER="GCC_$GCCVER"
+    LUNAR_MODULE="lunar"
+LUNAR_ALIAS_UDEV="systemd"
+LUNAR_ALIAS_KMOD="kmod"
+LUNAR_ALIAS_KERNEL_HEADERS="kernel-headers"
+LUNAR_ALIAS_SSL="openssl"
+LUNAR_ALIAS_OSSL="openssl"
+EOF
+
+  # Disable services (user can choose to enable them using services menu)
+  rm -f "$TARGET/etc/systemd/system/network.target.wants/wpa_supplicant.service"
+  rm -f "$TARGET/etc/systemd/system/sockets.target.wants/sshd.socket"
+
+  # root user skel files
+  find "$TARGET/etc/skel" ! -type d -exec cp '{}' "$TARGET/root" \;
+
+  # initialize the new machine:
+  touch "$TARGET"/var/log/{btmp,utmp,wtmp,lastlog}
+  chmod 0644 "$TARGET"/var/log/{utmp,wtmp,lastlog}
+  chmod 0600 "$TARGET/var/log/btmp"
+}
+
+# target_install_kernel NAME - install the precompiled kernel NAME from
+# $KERNEL_LIST, register it and let the bootloader plugins (dracut, grub2,
+# systemd-boot) do the rest.
+target_install_kernel()
+{
+  local KVER KVER_PATCH KVER_FULL
+
+  [ -f "$CACHE_DIR/$1.tar.xz" ] || return 1
+  ( cd "$TARGET" && tar xf "$CACHE_DIR/$1.tar.xz" ) &> /dev/null
+  chroot_run cp /usr/src/linux/.config /etc/lunar/local/.config.current >> $LOG 2>&1
+
+  KVER=$(grep "^$1:" "$KERNEL_LIST" | cut -d: -f2)
+  KVER_PATCH=$(echo "$KVER" | cut -d . -f 3)
+  KVER_FULL=$(echo "$KVER" | cut -d . -f 1,2).${KVER_PATCH:-0}
+
+  # Register the kernel module as installed
+  if ! grep -q "^linux:" "$TARGET/var/state/lunar/packages"; then
+    echo "linux:${ISO_DATE}:installed:$KVER:101500KB" >> "$TARGET/var/state/lunar/packages"
+  fi
+
+  # name the kernel explicitly: the running one may differ (image builds)
+  chroot_run depmod -a "$KVER_FULL"
+  # plugin_call returns 2 when every bootloader plugin passed the call on
+  # (they all do, so that each one runs); only 1 means a plugin failed
+  chroot_run lsh update_bootloader "$KVER_FULL" "$KVER"
+  [ $? -ne 1 ]
+}
+
+# target_install_bootloaders_hybrid DISK - systemd-boot on the ESP (UEFI)
+# and grub2 in the BIOS boot partition of DISK (SeaBIOS); both read the
+# kernels on /boot. Run target_install_kernel (or lsh update_bootloader)
+# afterwards to write their configuration.
+target_install_bootloaders_hybrid()
+{
+  chroot_run bootctl install --esp-path=/boot --no-variables >> $LOG 2>&1 || return 1
+  chroot_run grub-install --target=i386-pc --boot-directory=/boot "$1" >> $LOG 2>&1
+}

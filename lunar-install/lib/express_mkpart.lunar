@@ -28,22 +28,12 @@ express_mkpart() {
     local DISK
     local BOOT_FS
     local PARTNUM
-    local PARTPREFIX
     local PARTNAME
     local START
     local FORCE
 
     DISK=$1
     BOOT_FS=fat32
-
-    case "$DISK" in
-        *[0-9])    # if disk name has a number at the end, like "nvme0n1"
-            PARTPREFIX="p"
-        ;;
-        *)
-            PARTPREFIX=""
-        ;;
-    esac
 
     local BOOTPART_SIZE=512M
 
@@ -109,7 +99,7 @@ express_mkpart() {
         ;;
     esac
 
-    PARTNAME="${DISK}${PARTPREFIX}${PARTNUM}"
+    PARTNAME=$(part_dev $DISK $PARTNUM)
 
     PARTITIONS[${#PARTITIONS[@]}]="${PARTNAME}:/boot:${BOOT_FS}:$(determine_mount_opts ${DISK} ${BOOT_FS}):$(determine_fsck_pass /boot)::${FORCE}:yes"
     BOOT=$PARTNAME
@@ -117,7 +107,7 @@ express_mkpart() {
 
     # Root partition
     ((PARTNUM++))
-    PARTNAME="${DISK}${PARTPREFIX}${PARTNUM}"
+    PARTNAME=$(part_dev $DISK $PARTNUM)
 
     parted $DISK --script "mkpart primary ext4 $BOOTPART_SIZE -${SWAPSIZE}M"
     PARTITIONS[${#PARTITIONS[@]}]="${PARTNAME}:/:ext4:$(determine_mount_opts ${DISK} ext4):$(determine_fsck_pass /)::-F:yes"
@@ -126,7 +116,7 @@ express_mkpart() {
 
     # Swap partition
     ((PARTNUM++))
-    PARTNAME="${DISK}${PARTPREFIX}${PARTNUM}"
+    PARTNAME=$(part_dev $DISK $PARTNUM)
 
     parted $DISK --script "mkpart primary linux-swap -${SWAPSIZE}M 100%"
     PARTITIONS[${#PARTITIONS[@]}]="${PARTNAME}:swap:swap:$(determine_mount_opts ${DISK} swap):$(determine_fsck_pass /)::-f:yes"

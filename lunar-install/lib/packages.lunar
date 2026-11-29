@@ -21,13 +21,5 @@ pkg_avail()
 
 transfer_package()
 {
-  cd $TARGET &&
-  LINE=$(grep "^$1:" $PACKAGES_LIST)
-  MOD=$(echo $LINE | cut -d: -f1)
-  VER=$(echo $LINE | cut -d: -f4)
-  cp /var/cache/lunar/$MOD-$VER-*.tar.xz $TARGET/var/cache/lunar/
-  tar xJf $TARGET/var/cache/lunar/$MOD-$VER-*.tar.xz 2> /dev/null
-  echo $LINE >> $TARGET/var/state/lunar/packages
-  cp $TARGET/var/state/lunar/packages $TARGET/var/state/lunar/packages.backup
+  target_install_package "$1"
 }
-

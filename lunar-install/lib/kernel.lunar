@@ -77,27 +77,7 @@ install_kernels()
         fi
         if [ -f "/var/cache/lunar/$CCOMMAND.tar.xz" ]; then
           $DIALOG --infobox "\nInstalling kernel $CCOMMAND, please wait..." 5 70
-          cd $TARGET && tar xf /var/cache/lunar/$CCOMMAND.tar.xz &> /dev/null
-          chroot_run cp /usr/src/linux/.config /etc/lunar/local/.config.current &> $LOG
-
-          KVER=$(grep "^$CCOMMAND:" $KERNEL_LIST | cut -d: -f2)
-          KVER_PATCH=$(echo $KVER | cut -d . -f 3)
-          KVER_FULL=$(echo $KVER | cut -d . -f 1,2).${KVER_PATCH:-0}
-
-          # Register the kernel module as installed
-          if ! grep -q "^linux:" $TARGET/var/state/lunar/packages; then
-            echo "linux:${ISO_DATE}:installed:$KVER:101500KB" >> $TARGET/var/state/lunar/packages
-          fi
-
-          # Generate kernel install log
-          #tar -tf /var/cache/lunar/$CCOMMAND.tar.xz | sed '/^usr\/src/d;s:^:/:g' >> $TARGET/var/log/lunar/install/linux-${CCOMMAND} 2> /dev/null
-
-          # Generate kernel md5sum log
-          #cat $TARGET/var/log/lunar/install/linux-${CCOMMAND} | xargs -i md5sum {} >> $TARGET/var/log/lunar/md5sum/linux-${CCOMMAND} 2> /dev/null
-
-          # let the plugin code handle the hard work
-          chroot_run depmod
-          chroot_run lsh update_bootloader $KVER_FULL $KVER
+          target_install_kernel "$CCOMMAND"
 
           if (( STEP == 7 )); then
             (( STEP++ ))
