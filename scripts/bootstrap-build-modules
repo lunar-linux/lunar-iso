@@ -118,7 +118,10 @@ bootstrap_generic_recipe()
     return 0
   fi
 
-  if [ -f CMakeLists.txt ]; then
+  # Only when cmake exists: the bootstrap doesn't build it, and projects
+  # adding a CMakeLists.txt next to their Makefile (zstd 1.6.0) must still
+  # fall through to the Makefile.
+  if [ -f CMakeLists.txt ] && command -v cmake > /dev/null; then
     cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib
     if [ -n "$JOBS" ]; then
       cmake --build build -j "$JOBS"
@@ -613,7 +616,9 @@ MEOF
       meson setup build --prefix=/usr --libdir=lib --buildtype=release
       ninja -C build
       tracked_install ninja -C build install
-    elif [ -f CMakeLists.txt ]; then
+    elif [ -f CMakeLists.txt ] && command -v cmake > /dev/null; then
+      # cmake isn't built during the bootstrap; projects with both a
+      # CMakeLists.txt and a Makefile (zstd 1.6.0) use the Makefile below
       cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib
       if [ -n "\$JOBS" ]; then
         cmake --build build -j "\$JOBS"
