@@ -1,0 +1,213 @@
+#!/bin/bash
+#
+# build-cloudimage OUTPUT.qcow2
+#
+# Build the Lunar cloud image from the package caches of a stage2 tree
+# ($ISO_TARGET/var/cache/lunar): a hybrid BIOS (grub2) + UEFI (systemd-boot)
+# GPT disk with a full core install and lunar-cloud-init, prepared for
+# cloning. The BUILD root itself is never modified, so this works before
+# or after "make iso". Run as root (loop devices); called by "make cloudimage".
+#
+# Environment (exported by the Makefile): ISO_SOURCE ISO_TARGET ISO_VERSION
+# ISO_DATE ISO_CODENAME ISO_MAJOR, plus for the release files ISO_KERNEL
+# ISO_CNAME ISO_COPYRIGHTYEAR. Optional:
+#   CLOUDIMAGE_SIZE           virtual disk size (default 8G)
+#   CLOUDIMAGE_MOONBASE       moonbase tarball (default spool/moonbase.tar.bz2)
+#   CLOUDIMAGE_BUILD_MODULES  modules to build with lin inside the image after
+#                             installing the caches, for modules not yet in
+#                             the stage2 caches (transitional; default none)
+#   CLOUDIMAGE_KEEP=1         keep the work directory on failure
+#
+set -o pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH
+
+OUT=${1:?usage: build-cloudimage OUTPUT.qcow2}
+: "${ISO_SOURCE:?}" "${ISO_TARGET:?}" "${ISO_VERSION:?}"
+
+SIZE=${CLOUDIMAGE_SIZE:-8G}
+WORK=$ISO_SOURCE/cache/cloudimage
+RAW=$WORK/disk.raw
+T=$WORK/root
+LOG=$ISO_SOURCE/cache/cloudimage.log
+LOOP=
+
+msg() { echo "cloudimage: $*"; echo "== $*" >> "$LOG"; }
+die() { msg "ERROR: $*"; exit 1; }
+
+cleanup() {
+  local rc=$?
+  set +e
+  cd /
+  if [ -n "$T" ] && mountpoint -q "$T/boot"; then umount "$T/boot"; fi
+  if [ -n "$T" ] && mountpoint -q "$T"; then umount "$T"; fi
+  [ -z "$LOOP" ] || losetup -d "$LOOP"
+  if [ $rc -ne 0 ] && [ "$CLOUDIMAGE_KEEP" = "1" ]; then
+    echo "cloudimage: failed; work directory kept in $WORK (log: $LOG)"
+  else
+    rm -rf "$WORK"
+    [ $rc -eq 0 ] || echo "cloudimage: failed (log: $LOG)"
+  fi
+}
+trap cleanup EXIT
+
+[ "$(id -u)" = 0 ] || die "must run as root"
+for tool in losetup sfdisk partx mkfs.vfat mkfs.ext4 e2fsck blkid qemu-img; do
+  command -v $tool > /dev/null || die "$tool not found on the build host"
+done
+
+# Inputs for the shared installer library (lunar-install/lib/target.lunar)
+export NONINTERACTIVE=1
+CACHE_DIR=$ISO_TARGET/var/cache/lunar
+STATE_DIR=$ISO_TARGET/var/state/lunar
+PACKAGES_LIST=$CACHE_DIR/packages
+KERNEL_LIST=$CACHE_DIR/kernels
+MOONBASE_TAR=${CLOUDIMAGE_MOONBASE:-$ISO_SOURCE/spool/moonbase.tar.bz2}
+MOTD_FILE=$ISO_TARGET/usr/share/lunar-install/motd
+TARGET_EXCLUDE=$(grep -v -e '^#' -e '^[[:space:]]*$' "$ISO_SOURCE/conf/cloudimage.exclude" 2> /dev/null | xargs)
+KEYMAP=us
+CONSOLEFONT=
+ILANG=en_US.UTF-8
+TZ=UTC
+unset EDITOR
+
+for f in "$PACKAGES_LIST" "$KERNEL_LIST" "$MOONBASE_TAR" "$CACHE_DIR/aaa_base.tar.xz" "$STATE_DIR/depends"; do
+  [ -e "$f" ] || die "$f missing: run make kernel pack installer first"
+done
+KERNEL=$(head -n 1 "$KERNEL_LIST" | cut -d: -f1)
+[ -f "$CACHE_DIR/$KERNEL.tar.xz" ] || die "kernel tarball $CACHE_DIR/$KERNEL.tar.xz missing"
+
+. "$ISO_SOURCE/lunar-install/lib/chroot.lunar"
+. "$ISO_SOURCE/lunar-install/lib/target.lunar"
+
+: > "$LOG"
+rm -rf "$WORK"
+mkdir -p "$WORK" "$T"
+
+# ---------------------------------------------------------------- disk
+msg "creating $SIZE disk"
+truncate -s "$SIZE" "$RAW" || die "truncate"
+LOOP=$(losetup --find --show --partscan "$RAW") || die "losetup"
+disk_partition_hybrid "$LOOP" >> "$LOG" 2>&1 || die "partitioning $LOOP"
+partx -u "$LOOP" >> "$LOG" 2>&1
+ESP=$(part_dev "$LOOP" 2)
+ROOTP=$(part_dev "$LOOP" 3)
+for _ in $(seq 50); do [ -b "$ROOTP" ] && break; sleep 0.1; done
+[ -b "$ROOTP" ] || die "partition $ROOTP did not appear"
+mkfs.vfat -F 32 -n LUNAR-ESP "$ESP" >> "$LOG" 2>&1 || die "mkfs.vfat"
+mkfs.ext4 -q -L lunar-root -m 1 "$ROOTP" >> "$LOG" 2>&1 || die "mkfs.ext4"
+ROOT_UUID=$(blkid -s UUID -o value "$ROOTP")
+ESP_UUID=$(blkid -s UUID -o value "$ESP")
+mount "$ROOTP" "$T" || die "mount $ROOTP"
+mkdir -p "$T/boot"
+mount "$ESP" "$T/boot" || die "mount $ESP"
+
+# ---------------------------------------------------------------- release files
+RELEASE_ROOT=$WORK/release
+mkdir -p "$RELEASE_ROOT/etc"
+subst() {
+  sed -e "s:%VERSION%:$ISO_VERSION:g" -e "s:%CODENAME%:$ISO_CODENAME:g" \
+      -e "s:%DATE%:$ISO_DATE:g" -e "s:%KERNEL%:$ISO_KERNEL:g" -e "s:%CNAME%:$ISO_CNAME:g" \
+      -e "s:%COPYRIGHTYEAR%:$ISO_COPYRIGHTYEAR:g" -e "s:%LABEL%:LUNAR_$ISO_MAJOR:" "$1"
+}
+for f in lsb-release os-release issue issue.net; do
+  subst "$ISO_SOURCE/livecd/template/etc/$f" > "$RELEASE_ROOT/etc/$f"
+done
+subst "$ISO_SOURCE/template/README" > "$RELEASE_ROOT/README"
+
+# ---------------------------------------------------------------- install
+TARGET=$T
+FSTAB="UUID=$ROOT_UUID\t/\text4\tdefaults\t0 1\nUUID=$ESP_UUID\t/boot\tvfat\tdefaults,umask=0077\t0 2"
+msg "installing packages from $CACHE_DIR (excluding: ${TARGET_EXCLUDE:-none})"
+target_base_dirs                || die "base directories"
+target_install_packages         || die "installing packages"
+target_install_package grub2    || die "installing grub2"
+target_install_moonbase         || die "installing moonbase"
+target_finish                   || die "finishing the installation"
+
+# ---------------------------------------------------------------- image settings
+msg "configuring the image"
+CMDLINE="console=tty0 console=ttyS0,115200"
+cat >> "$T/etc/lunar/local/config" << EOF
+# cloud image: both bootloader plugins run; serial console for qm terminal
+BOOT_CMDLINE="loglevel=3 root=UUID=$ROOT_UUID ro $CMDLINE"
+GRUB2_CMDLINE="loglevel=3 $CMDLINE"
+EOF
+# clones run on varying hosts and live-migrate (Proxmox default CPU type
+# x86-64-v2-AES): never build for the build host's CPU
+cat > "$T/etc/lunar/local/optimizations.GCC" << EOF
+CPU=x86-64-v2
+CPUTUNE=generic
+BOPT=Faster
+SPD=( Noplt Exceptions )
+XTRA=( )
+FPM=
+CC_OPTS=( Pipe Fortify ClashProtection )
+EOF
+mkdir -p "$T/etc/dracut.conf.d" "$T/etc/default"
+cat > "$T/etc/dracut.conf.d/90-cloudimage.conf" << EOF
+# cloud image: boot on any (virtual) hardware, not just the build host's
+hostonly="no"
+add_drivers+=" virtio_blk virtio_scsi virtio_pci virtio_net virtio_console "
+EOF
+# No BootNext entries: inside the build chroot 31_efi_bootnext would read the
+# build host's EFI variables. (os-prober is kept out via cloudimage.exclude:
+# Lunar's grub2 inverts GRUB_DISABLE_OS_PROBER, so only "false" disables it.)
+cat > "$T/etc/default/grub" << EOF
+GRUB_DISABLE_BOOTNEXT=true
+GRUB_TIMEOUT=1
+GRUB_TERMINAL="console serial"
+GRUB_SERIAL_COMMAND="serial --speed=115200 --unit=0 --word=8 --parity=no --stop=1"
+EOF
+echo lunar > "$T/etc/hostname"
+ln -sf /run/systemd/resolve/stub-resolv.conf "$T/etc/resolv.conf"
+
+# Transitional: modules that are in the image's moonbase but not yet in
+# the stage2 caches (built here because the BUILD root may be pruned).
+if [ -n "$CLOUDIMAGE_BUILD_MODULES" ]; then
+  msg "building $CLOUDIMAGE_BUILD_MODULES inside the image"
+  rm -f "$T/etc/resolv.conf"
+  cp /etc/resolv.conf "$T/etc/resolv.conf"
+  for m in $CLOUDIMAGE_BUILD_MODULES; do
+    chroot_run env ASK_FOR_REBUILDS=n PROMPT_DELAY=0 LANG=C LC_ALL=C lin -c "$m" < /dev/null >> "$LOG" 2>&1
+    chroot_run lsh module_installed "$m" > /dev/null 2>&1 || die "building $m failed (see $LOG)"
+  done
+  rm -f "$T"/var/spool/lunar/*
+  ln -sf /run/systemd/resolve/stub-resolv.conf "$T/etc/resolv.conf"
+fi
+chroot_run lsh module_installed lunar-cloud-init > /dev/null 2>&1 ||
+  die "lunar-cloud-init is not installed (not in the caches; see CLOUDIMAGE_BUILD_MODULES)"
+
+# ---------------------------------------------------------------- kernel + bootloaders
+msg "installing bootloaders and kernel $KERNEL"
+target_install_bootloaders_hybrid "$LOOP" || die "installing bootloaders (see $LOG)"
+sed -i 's/^timeout.*/timeout 1/' "$T/boot/loader/loader.conf" 2> /dev/null
+target_install_kernel "$KERNEL" >> "$LOG" 2>&1 || die "installing the kernel"
+[ -f "$T/boot/grub/grub.cfg" ] || die "grub.cfg was not generated"
+ls "$T"/boot/loader/entries/lunar-*.conf > /dev/null 2>&1 || die "no systemd-boot entry was generated"
+ls "$T"/boot/initramfs-*.img > /dev/null 2>&1 || die "no initramfs was generated"
+grep -q "timeout" "$T/boot/loader/loader.conf" || echo "timeout 1" >> "$T/boot/loader/loader.conf"
+
+# ---------------------------------------------------------------- services
+chroot_run systemctl enable sshd.service >> "$LOG" 2>&1 || die "enabling sshd"
+chroot_run systemctl preset cloud-init.target cloud-init-local.service cloud-init.service cloud-final.service >> "$LOG" 2>&1
+
+# ---------------------------------------------------------------- prepare for cloning
+msg "preparing the image for cloning"
+chroot_run usermod -p '!' root >> "$LOG" 2>&1 || die "locking root"
+chroot_run cloud-init clean --logs --machine-id >> "$LOG" 2>&1 || die "cloud-init clean"
+rm -f "$T"/etc/ssh/ssh_host_* "$T/var/lib/systemd/random-seed" "$T/root/.bash_history"
+rm -f "$T"/var/log/*.log "$T"/etc/fstab-
+rm -rf "$T"/tmp/* "$T"/var/tmp/*
+
+# ---------------------------------------------------------------- finish
+msg "writing $OUT"
+sync
+cd /
+umount "$T/boot" && umount "$T" || die "unmounting"
+e2fsck -fy "$ROOTP" >> "$LOG" 2>&1
+[ $? -le 1 ] || die "e2fsck found errors"
+losetup -d "$LOOP" && LOOP=
+qemu-img convert -c -O qcow2 -o compat=1.1 "$RAW" "$OUT.tmp" || die "qemu-img convert"
+mv "$OUT.tmp" "$OUT"
+( cd "$(dirname "$OUT")" && sha256sum "$(basename "$OUT")" > "$(basename "$OUT").sha256" )
+msg "done: $OUT ($(du -h "$OUT" | cut -f1), virtual $SIZE)"

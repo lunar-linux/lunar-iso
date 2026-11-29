@@ -69,3 +69,11 @@ ISO_MERGED_USR = yes
 
 # bootstrap can ignore transitive build helpers that lunar will install later
 # BOOTSTRAP_IGNORE_MODULES = cmake dialog less meson ncurses ninja python-setuptools python-wheel python-build python-installer dbus systemd gnu-efi pciutils kbd iptables iproute2 check autoconf-archive python-markupsafe python-jinja2 python-pyelftools kmod Linux-PAM cracklib shadow e2fsprogs rpmunpack procps
+
+# Cloud image (make cloudimage)
+#CLOUDIMAGE_SIZE = 8G
+# Transitional, until the cloud-init modules are in the moonbase used for
+# stage2: a moonbase tarball containing them, and the modules to build
+# inside the image because they are not in the stage2 caches yet.
+#CLOUDIMAGE_MOONBASE = $(ISO_SOURCE)/cache/moonbase-cloudimage.tar.bz2
+#CLOUDIMAGE_BUILD_MODULES = sudo qemu-guest-agent lunar-cloud-init

@@ -1,0 +1,11 @@
+# Core modules left out of the cloud image (one per line).
+#
+# linux-firmware: VMs need no device firmware (virtio, emulated VGA and
+# chipset load none; guests can't load CPU microcode). Install it with
+# "lin linux-firmware" when passing physical devices through to the VM.
+linux-firmware
+#
+# os-prober: a cloud VM's disk holds no other systems, and inside the build
+# chroot it would scan the build host's disks (Lunar's grub2 runs it even
+# with GRUB_DISABLE_OS_PROBER=true).
+os-prober

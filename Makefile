@@ -72,9 +72,11 @@ include mkfiles/pack.mk
 include mkfiles/kernel.mk
 include mkfiles/installer.mk
 include mkfiles/iso.mk
+include mkfiles/cloudimage.mk
 
 clean:
 	rm -rf --one-file-system $(ISO_TARGET) $(ISO_DIR) $(ISO_SOURCE)/{spool,cache,stamps,efiboot.img}
+	rm -f $(ISO_SOURCE)/lunar-$(ISO_VERSION).qcow2{,.sha256}
 
 # remove the assembled images only; the build root and its caches stay
 clean-iso:
@@ -88,3 +90,4 @@ dist:
 	@sha256sum lunar-$(ISO_VERSION).iso > lunar-$(ISO_VERSION).iso.sha256
 	@xz lunar-$(ISO_VERSION).iso
 	@sha256sum lunar-$(ISO_VERSION).iso.xz > lunar-$(ISO_VERSION).iso.xz.sha256
+	@[ ! -f lunar-$(ISO_VERSION).qcow2 ] || sha256sum lunar-$(ISO_VERSION).qcow2 > lunar-$(ISO_VERSION).qcow2.sha256
