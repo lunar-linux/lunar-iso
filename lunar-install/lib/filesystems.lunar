@@ -29,7 +29,7 @@ menu_list_targets()
         # this prevents listing EXTENDED partitions
         continue
       fi
-      FSIZE=$(nice_size `fdisk -l $DEVICE 2>&1 | grep ^Disk | grep bytes | awk '{print $5}'`)
+      FSIZE=$(nice_size `fdisk -l $DEVICE 2>&1 | awk '/^Disk.*bytes/ { print $5 }')
       echo $DEVICE
 
       PTYPE=$(file -Ls $DEVICE 2>&1 | cat)
@@ -91,9 +91,24 @@ select_swap_file()
   SWAPFILE=$(inputbox "$LOCATION_PROMPT" "/swapfile") &&
   if [ -n "$SWAPFILE" ]; then
 
-    # strange calc. but it ends up being ~ 2xRAM rounded up to 256MB blocks
-    SWAPSIZE=$(grep MemTotal: /proc/meminfo | awk '{print $2}' | sed 's/[0-9][0-9][0-9]$//') &&
-    (( SWAPSIZE = ( ( SWAPSIZE / 128 ) + 1 ) * 256 )) &&
+    SWAPSIZE=$(awk '
+        /^MemTotal:/ {
+            memsize=$2
+
+            # Round swap size up a little bit
+            base_swapsize = (int(memsize/128000)+1)*128
+
+            # If there is more than 8G of RAM, let swap
+            # be memory plus an extra couple of gigabytes
+            #
+            # Otherwise just let it be twice RAM
+            if(memsize > 8388608) {
+                print base_swapsize + 2048
+            } else {
+                print base_swapsize * 2
+            }
+        }' /proc/meminfo)
+
 
     SWAPSIZE=$(inputbox "$SIZE_PROMPT" "$SWAPSIZE")
     if [ -n "$SWAPSIZE" ]; then
