@@ -68,4 +68,4 @@ ISO_MERGED_USR = yes
 # BOOTSTRAP_JOBS = 2
 
 # bootstrap can ignore transitive build helpers that lunar will install later
-# BOOTSTRAP_IGNORE_MODULES = cmake dialog less meson ncurses ninja python-setuptools python-wheel python-build python-installer dbus systemd gnu-efi pciutils kbd iptables iproute2 check autoconf-archive intltool python-markupsafe python-jinja2 python-pyelftools IO-Capture Devel-CheckLib XML-Parser kmod Linux-PAM cracklib shadow e2fsprogs rpmunpack procps
+# BOOTSTRAP_IGNORE_MODULES = cmake dialog less meson ncurses ninja python-setuptools python-wheel python-build python-installer dbus systemd gnu-efi pciutils kbd iptables iproute2 check autoconf-archive python-markupsafe python-jinja2 python-pyelftools kmod Linux-PAM cracklib shadow e2fsprogs rpmunpack procps
