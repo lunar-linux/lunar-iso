@@ -11,12 +11,8 @@
 # Environment (exported by the Makefile): ISO_SOURCE ISO_TARGET ISO_VERSION
 # ISO_DATE ISO_CODENAME ISO_MAJOR, plus for the release files ISO_KERNEL
 # ISO_CNAME ISO_COPYRIGHTYEAR. Optional:
-#   CLOUDIMAGE_SIZE           virtual disk size (default 8G)
-#   CLOUDIMAGE_MOONBASE       moonbase tarball (default spool/moonbase.tar.bz2)
-#   CLOUDIMAGE_BUILD_MODULES  modules to build with lin inside the image after
-#                             installing the caches, for modules not yet in
-#                             the stage2 caches (transitional; default none)
-#   CLOUDIMAGE_KEEP=1         keep the work directory on failure
+#   CLOUDIMAGE_SIZE    virtual disk size (default 8G)
+#   CLOUDIMAGE_KEEP=1  keep the work directory on failure
 #
 set -o pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH
@@ -61,7 +57,7 @@ CACHE_DIR=$ISO_TARGET/var/cache/lunar
 STATE_DIR=$ISO_TARGET/var/state/lunar
 PACKAGES_LIST=$CACHE_DIR/packages
 KERNEL_LIST=$CACHE_DIR/kernels
-MOONBASE_TAR=${CLOUDIMAGE_MOONBASE:-$ISO_SOURCE/spool/moonbase.tar.bz2}
+MOONBASE_TAR=$ISO_SOURCE/spool/moonbase.tar.bz2
 MOTD_FILE=$ISO_TARGET/usr/share/lunar-install/motd
 TARGET_EXCLUDE=$(grep -v -e '^#' -e '^[[:space:]]*$' "$ISO_SOURCE/conf/cloudimage.exclude" 2> /dev/null | xargs)
 KEYMAP=us
@@ -72,6 +68,12 @@ unset EDITOR
 
 for f in "$PACKAGES_LIST" "$KERNEL_LIST" "$MOONBASE_TAR" "$CACHE_DIR/aaa_base.tar.xz" "$STATE_DIR/depends"; do
   [ -e "$f" ] || die "$f missing: run make kernel pack installer first"
+done
+# The image needs these core modules (moonbase-core since 2026-11-30); a
+# stage2 tree built from an older moonbase lacks them
+for m in lunar-cloud-init sudo qemu-guest-agent hostname; do
+  grep -q "^$m:" "$PACKAGES_LIST" ||
+    die "$m is not in the stage2 caches: rebuild the tree from a current moonbase-core"
 done
 KERNEL=$(head -n 1 "$KERNEL_LIST" | cut -d: -f1)
 [ -f "$CACHE_DIR/$KERNEL.tar.xz" ] || die "kernel tarball $CACHE_DIR/$KERNEL.tar.xz missing"
@@ -160,22 +162,6 @@ GRUB_SERIAL_COMMAND="serial --speed=115200 --unit=0 --word=8 --parity=no --stop=
 EOF
 echo lunar > "$T/etc/hostname"
 ln -sf /run/systemd/resolve/stub-resolv.conf "$T/etc/resolv.conf"
-
-# Transitional: modules that are in the image's moonbase but not yet in
-# the stage2 caches (built here because the BUILD root may be pruned).
-if [ -n "$CLOUDIMAGE_BUILD_MODULES" ]; then
-  msg "building $CLOUDIMAGE_BUILD_MODULES inside the image"
-  rm -f "$T/etc/resolv.conf"
-  cp /etc/resolv.conf "$T/etc/resolv.conf"
-  for m in $CLOUDIMAGE_BUILD_MODULES; do
-    chroot_run env ASK_FOR_REBUILDS=n PROMPT_DELAY=0 LANG=C LC_ALL=C lin -c "$m" < /dev/null >> "$LOG" 2>&1
-    chroot_run lsh module_installed "$m" > /dev/null 2>&1 || die "building $m failed (see $LOG)"
-  done
-  rm -f "$T"/var/spool/lunar/*
-  ln -sf /run/systemd/resolve/stub-resolv.conf "$T/etc/resolv.conf"
-fi
-chroot_run lsh module_installed lunar-cloud-init > /dev/null 2>&1 ||
-  die "lunar-cloud-init is not installed (not in the caches; see CLOUDIMAGE_BUILD_MODULES)"
 
 # ---------------------------------------------------------------- kernel + bootloaders
 msg "installing bootloaders and kernel $KERNEL"

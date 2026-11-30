@@ -72,8 +72,3 @@ ISO_MERGED_USR = yes
 
 # Cloud image (make cloudimage)
 #CLOUDIMAGE_SIZE = 8G
-# Transitional, until the cloud-init modules are in the moonbase used for
-# stage2: a moonbase tarball containing them, and the modules to build
-# inside the image because they are not in the stage2 caches yet.
-#CLOUDIMAGE_MOONBASE = $(ISO_SOURCE)/cache/moonbase-cloudimage.tar.bz2
-#CLOUDIMAGE_BUILD_MODULES = sudo qemu-guest-agent lunar-cloud-init
