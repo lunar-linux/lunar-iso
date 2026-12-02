@@ -12,25 +12,12 @@ if [[ "$LDFLAGS" == *-s* ]]; then
   STRIP=y
 fi &&
 
-# Detect merged /usr layout
-MERGED_USR=0
-if [ -L /lib ] && [ "$(readlink /lib)" = "usr/lib" ]; then
-  MERGED_USR=1
-fi &&
-
 mkdir -p $SOURCE_DIRECTORY/glibc-build &&
 cd $SOURCE_DIRECTORY/glibc-build &&
 
 echo "slibdir=/usr/lib" >> configparms &&
-
-if [ "$MERGED_USR" -eq 1 ]; then
-  echo "rtlddir=/usr/lib" >> configparms
-  echo "sbindir=/usr/sbin" >> configparms
-  echo "rootsbindir=/usr/sbin" >> configparms
-else
-  echo "rtlddir=/lib" >> configparms
-  echo "sbindir=/sbin" >> configparms
-fi &&
+echo "rtlddir=/lib" >> configparms &&
+echo "sbindir=/usr/bin" >> configparms &&
 
 ../configure --prefix=/usr             \
              --infodir=/usr/share/info \
@@ -66,30 +53,14 @@ make info &&
 
 _GLIBC_ROOT="$SOURCE_DIRECTORY/__glibcdest" &&
 
-# Set up the staging area to match the live filesystem layout.
-# Only create paths that glibc actually installs into — extra symlinks
-# like /bin would cause cp --remove-destination to destroy the real ones.
-if [ "$MERGED_USR" -eq 1 ]; then
-  mkdir -p $_GLIBC_ROOT/usr/{lib,bin,sbin} &&
-  ln -snf usr/lib $_GLIBC_ROOT/lib &&
+mkdir -p $_GLIBC_ROOT/{lib,usr/lib} &&
 
-  if [ "$(arch)" == "x86_64" ]; then
-    ln -snf usr/lib $_GLIBC_ROOT/lib64 &&
-    ln -snf lib     $_GLIBC_ROOT/usr/lib64
-  else
-    ln -snf usr/lib $_GLIBC_ROOT/lib32 &&
-    ln -snf lib     $_GLIBC_ROOT/usr/lib32
-  fi
+if [ "$(arch)" == "x86_64" ]; then
+  ln -s lib $_GLIBC_ROOT/lib64 &&
+  ln -s lib $_GLIBC_ROOT/usr/lib64
 else
-  mkdir -p $_GLIBC_ROOT/{lib,sbin,usr/lib} &&
-
-  if [ "$(arch)" == "x86_64" ]; then
-    ln -s lib $_GLIBC_ROOT/lib64 &&
-    ln -s lib $_GLIBC_ROOT/usr/lib64
-  else
-    ln -s lib $_GLIBC_ROOT/lib32 &&
-    ln -s lib $_GLIBC_ROOT/usr/lib32
-  fi
+  ln -s lib $_GLIBC_ROOT/lib32 &&
+  ln -s lib $_GLIBC_ROOT/usr/lib32
 fi &&
 
 make install_root="$_GLIBC_ROOT" install &&
@@ -122,7 +93,7 @@ fi &&
 
 prepare_install &&
 
-cp -rf --remove-destination $_GLIBC_ROOT/* / &&
+install_destdir $_GLIBC_ROOT &&
 
 # Rebuild the ld cache
 rm -f /etc/ld.so.cache 2>/dev/null &&

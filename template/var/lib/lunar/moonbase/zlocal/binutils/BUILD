@@ -50,4 +50,4 @@ fi &&
 
 prepare_install &&
 
-cp -rf --remove-destination $dstdir/* /
+install_destdir $dstdir
