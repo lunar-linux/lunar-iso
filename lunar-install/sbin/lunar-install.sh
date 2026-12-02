@@ -22,13 +22,17 @@ trap ":" INT QUIT
 $DIALOG --infobox "Lunar Linux Installer %VERSION% - %CODENAME% starting... " 4 60
 
 # turn off console blanking
-/usr/bin/setterm -blank 0
+/usr/bin/setterm -blank 0 2>/dev/null
 cd /
 
-# load modules when passed on the boot prompt$
+# load modules when passed on the boot prompt; only bare words can be
+# module names (skip key=value and paths such as initrd=\initrd)
 IFS=$' \t\n'
 for module in $(cat /proc/cmdline); do
-  if grep -q "/${module}.ko:" /lib/modules/`uname -r`/modules.dep ; then
+  case "$module" in
+    *[=/\\]*) continue ;;
+  esac
+  if grep -qF "/${module}.ko" /lib/modules/$(uname -r)/modules.dep ; then
     modprobe $module
   fi
 done
