@@ -105,10 +105,17 @@ download_file()
   return 1
 }
 
+# Like lunar, a zlocal override wins over the core module.
 module_dir()
 {
   local module="$1"
+  local zlocal="${MOONBASE_ROOT%/*}/zlocal/$module"
   local path
+
+  if [ -f "$zlocal/DETAILS" ] || [ -f "$zlocal/DETAILS.$MODULE_PLATFORM" ]; then
+    printf '%s\n' "$zlocal"
+    return 0
+  fi
 
   path="$(find "$MOONBASE_ROOT" -mindepth 1 -maxdepth 4 -type f \
             \( -path "*/$module/DETAILS" -o -path "*/$module/DETAILS.$MODULE_PLATFORM" \) | head -n 1)"

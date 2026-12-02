@@ -1,0 +1,34 @@
+          MODULE=lunar
+         VERSION=62
+# TEMPORARY: lunar-linux/lunar#206 (install_destdir) before its release.
+# VERSION stays the core one (check-zlocal-versions); the source is the
+# PR commit. Drop this override once a release with #206 is in core.
+          COMMIT=02a916760998aae7e05ce2c527386c317099e9aa
+          SOURCE=$MODULE-$VERSION-${COMMIT:0:7}.tar.gz
+SOURCE_DIRECTORY=$BUILD_DIRECTORY/$MODULE-$COMMIT
+ SOURCE_URL_FULL=https://github.com/lunar-linux/lunar/archive/$COMMIT.tar.gz
+      SOURCE_VFY=sha256:9451c323f654f90548156d93c35b9d234b44b040ca98ce2b4e057d943c0da587
+        WEB_SITE=http://lunar-linux.org/
+         ENTERED=20020218
+         UPDATED=20261130
+           SHORT="lunar contains the package management tools for Lunar-Linux."
+USE_WRAPPERS=off
+
+cat << EOF
+lunar - Tools package management by source.
+
+lunar includes the following files: /etc/lunar/config /etc/lunar/dialogrc
+/etc/lunar/local /etc/lunar/mirrors configuration files.
+/usr/share/doc/lunar/COPYING-2.0 /usr/share/doc/lunar/CVS
+/usr/share/doc/lunar/ChangeLog /usr/share/doc/lunar/Changelog
+/usr/share/doc/lunar/README /usr/share/doc/lunar/contributions
+/usr/share/doc/lunar/gpl.html documentation, please read /usr/sbin/lunar menu
+driven interface /usr/sbin/lget downloads modules sources /usr/sbin/lin installs
+modules /usr/sbin/lrm removes modules /usr/sbin/lvu provides information about
+the box /var/lib/lunar/excluded list of files that are ignored
+/var/lib/lunar/protected list of files that will not be deleted
+/var/lib/lunar/subroutines common subroutines
+
+and man pages.
+
+EOF
