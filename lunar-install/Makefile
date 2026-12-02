@@ -26,7 +26,7 @@ install: $(installer_PROGS) $(installer_CONFIG) $(installer_LIBS)
 	  install -m0644 $$config $(DESTDIR)$(ETCDIR); \
 	done
 
-sbin/lunar-install: sbin/lunar-install.sh
+sbin/lunar-install: sbin/lunar-install.sh ../conf/config
 	@sed -e 's:%VERSION%:$(ISO_VERSION):g' \
 	     -e 's:%CODENAME%:$(ISO_CODENAME):g' \
 	     -e 's:%DATE%:$(ISO_DATE):g' \
@@ -35,7 +35,7 @@ sbin/lunar-install: sbin/lunar-install.sh
 	     -e 's:%COPYRIGHTYEAR%:$(ISO_COPYRIGHTYEAR):g' \
 	     -e 's:%LABEL%:LUNAR_$(ISO_MAJOR):' $< > $@
 
-etc/config: etc/config.sh
+etc/config: etc/config.sh ../conf/config
 	@sed -e 's:%VERSION%:$(ISO_VERSION):g' \
 	     -e 's:%CODENAME%:$(ISO_CODENAME):g' \
 	     -e 's:%DATE%:$(ISO_DATE):g' \
