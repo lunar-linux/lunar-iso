@@ -42,12 +42,14 @@ ISO_MODULES=acl            \
             kmod           \
             less           \
             libaio         \
+            libbsd         \
             libcap         \
             libffi         \
             libxcrypt      \
             libidn2        \
             libgcrypt      \
             libgpg-error   \
+            libmd          \
             libmpc         \
             libmnl         \
             libnftnl       \
