@@ -1,0 +1,149 @@
+From d6e54891f575d00c04678813315cb8ab678d65bf Mon Sep 17 00:00:00 2001
+From: Stefan Wold <ratler@lunar-linux.org>
+Date: Wed, 2 Dec 2026 17:55:33 +0100
+Subject: [PATCH] Honour AT_SYMLINK_NOFOLLOW in fchmodat()
+
+The fchmodat() wrapper dropped its flags and called chmod(), which
+follows symlinks. tar -p sets a symlink's mode (0777) with
+fchmodat(AT_SYMLINK_NOFOLLOW): under installwatch that chmodded the
+link target to 0777, or failed with ENOENT while the target was
+missing. Refuse the call on a symlink with EOPNOTSUPP, as libc does.
+
+In "real" mode, call the real fchmodat() instead of chmod(), which
+ignored dirfd.
+---
+ installwatch.c      | 36 ++++++++++++++++++++++++++++++------
+ test-installwatch.c | 38 ++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 68 insertions(+), 6 deletions(-)
+
+diff --git a/installwatch.c b/installwatch.c
+index 01c5175..aa1b0a8 100644
+--- a/installwatch.c
++++ b/installwatch.c
+@@ -4050,33 +4050,51 @@ int openat (int dirfd, const char *path, int flags, ...) {
+ 	return result;
+ }
+ 
++/*
++ * Linux can't change the mode of a symlink, so libc refuses
++ * fchmodat(AT_SYMLINK_NOFOLLOW) on one with EOPNOTSUPP. The wrapper
++ * below uses chmod(), which follows the link: refuse those calls first,
++ * or the link's own mode (0777) lands on its target.
++ */
++static int nofollow_symlink(const char *path, int flag) {
++	struct stat info;
++
++	if (!(flag & AT_SYMLINK_NOFOLLOW))
++		return 0;
++	return !true_lstat(path, &info) && S_ISLNK(info.st_mode);
++}
++
+ int fchmodat (int dirfd, const char *path, mode_t mode, int flag) {
+  	
+  	int result;
+  	instw_t instw;
+  
++ 	if (!libc_handle)
++ 		initialize();
++ 
+  	/* If all we are doing is normal open, forgo refcounting, etc. */
+          if(dirfd == AT_FDCWD || *path == '/')
+ 		{
+ 		 #if DEBUG
+-			debug(2, "fchmodat(%d,%s,0%o)\n", dirfd, path, mode);
++			debug(2, "fchmodat(%d,%s,0%o,%d)\n", dirfd, path, mode, flag);
+ 		 #endif
++		 if (nofollow_symlink(path, flag)) {
++			errno = EOPNOTSUPP;
++			return -1;
++		 }
+ 		 return chmod(path, mode);
+ 		}
+  
+  	REFCOUNT;
+  
+- 	if (!libc_handle)
+- 		initialize();
+- 
+ #if DEBUG
+- 	debug(2, "fchmodat(%d,%s,0%o)\n", dirfd, path, mode);
++ 	debug(2, "fchmodat(%d,%s,0%o,%d)\n", dirfd, path, mode, flag);
+ #endif
+  	
+  	/* We were asked to work in "real" mode */
+  	if(!(__instw.gstatus & INSTW_INITIALIZED) ||
+  	   !(__instw.gstatus & INSTW_OKWRAP))
+- 		return true_chmod(path,mode);
++ 		return true_fchmodat(dirfd,path,mode,flag);
+ 	
+  	instw_new(&instw);
+  	instw_setpathrel(&instw,dirfd,path);
+@@ -4085,6 +4103,12 @@ int fchmodat (int dirfd, const char *path, mode_t mode, int flag) {
+  	instw_print(&instw);
+ #endif
+  	
++ 	if (nofollow_symlink(instw.path, flag)) {
++ 		instw_delete(&instw);
++ 		errno = EOPNOTSUPP;
++ 		return -1;
++ 	}
++ 	
+  	result=chmod(instw.path,mode);
+  	
+  	instw_delete(&instw);
+diff --git a/test-installwatch.c b/test-installwatch.c
+index 2e9e78e..8e1683b 100644
+--- a/test-installwatch.c
++++ b/test-installwatch.c
+@@ -303,6 +303,43 @@ void test_unlinkat(void) {
+   close(fd);
+   unlinkat(AT_FDCWD, TESTFILE, 0);
+ }
++
++/* fchmodat(AT_SYMLINK_NOFOLLOW) on a symlink must leave its target alone,
++ * through both the AT_FDCWD and the dirfd path; a regular file still gets
++ * its mode. */
++int test_fchmodat_nofollow(void) {
++  struct stat info;
++  int fd, dirfd, ok = 1;
++
++  printf("Testing fchmodat AT_SYMLINK_NOFOLLOW... ");
++  fd = creat(TESTFILE, 0600);
++  close(fd);
++  symlink(TESTFILE, TESTFILE2);
++
++  if (fchmodat(AT_FDCWD, TESTFILE2, 0777, AT_SYMLINK_NOFOLLOW) == 0)
++    ok = 0;
++  dirfd = open("/tmp", O_RDONLY | O_DIRECTORY);
++  if (fchmodat(dirfd, "installwatch-test2", 0777, AT_SYMLINK_NOFOLLOW) == 0)
++    ok = 0;
++  if (stat(TESTFILE, &info) != 0 || (info.st_mode & 07777) != 0600)
++    ok = 0;
++
++  if (fchmodat(dirfd, "installwatch-test", 0640, AT_SYMLINK_NOFOLLOW) != 0)
++    ok = 0;
++  if (stat(TESTFILE, &info) != 0 || (info.st_mode & 07777) != 0640)
++    ok = 0;
++
++  close(dirfd);
++  unlink(TESTFILE2);
++  unlink(TESTFILE);
++
++  puts(ok ? "passed" : "failed");
++  if (ok)
++    passed++;
++  else
++    failed++;
++  return !ok;
++}
+ #endif
+ 
+ #ifdef HAVE_UTIMENSAT
+@@ -410,6 +447,7 @@ int main(int argc, char **argv) {
+   do_test("symlinkat", test_symlinkat, 4);
+   do_test("mkdirat", test_mkdirat, 2);
+   do_test("unlinkat", test_unlinkat, 2);
++  test_fchmodat_nofollow();
+ #endif
+ #ifdef HAVE_UTIMENSAT
+   do_test("utimensat", test_utimensat, 2);
