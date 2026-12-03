@@ -414,10 +414,11 @@ build_gcc_pass2()
   [ -n "$src_dir" ] || return 1
   mkdir -p "$build_dir/out"
   cd "$src_dir"
-  if [ "${TARGET%%-*}" = "x86_64" ]; then
-    sed '/thread_header =/s/@.*@/gthr-posix.h/' \
-      -i libgcc/Makefile.in libstdc++-v3/include/Makefile.in
-  fi
+  # The target libraries are built with the pass1 cross compiler, whose
+  # thread model is "single"; without this libstdc++ has no std::thread,
+  # std::mutex etc. Needed on every target, not just x86_64.
+  sed '/thread_header =/s/@.*@/gthr-posix.h/' \
+    -i libgcc/Makefile.in libstdc++-v3/include/Makefile.in
 
   cd "$build_dir/out"
   cfg_guess="$(configure_guess_for "$src_dir")"
