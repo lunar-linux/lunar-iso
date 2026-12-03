@@ -26,12 +26,18 @@ $(ISO_STAMPS)/.stage1-moonbase: bootstrap install-moonbase
 stage1-moonbase: $(ISO_STAMPS)/.stage1-moonbase
 
 
+# Build the modules in $mods inside the chroot. lin must succeed and leave a
+# package cache for the installed version: "lsh module_installed" alone is
+# also true for the modules the bootstrap registered, so it can't tell when
+# their rebuild failed. STAGE2_LIN_CHECK is defined in stage2.mk.
+STAGE1_LIN_LOOP = n=0; for mod in $${mods[@]}; do n=$$((n+1)); echo "-> BUILDING $$mod ($$n of $${\#mods[@]})"; lin -rc $$mod || { echo "ERROR: $$mod failed to build" >&2; exit 1; }; $(STAGE2_LIN_CHECK); done
+
 # first build sequence to get the toolchain installed properly
 include $(ISO_SOURCE)/conf/modules.toolchain
 
 $(ISO_STAMPS)/.stage1-toolchain: stage1-moonbase stage1-spool
 	@echo stage1-toolchain
-	@$(ISO_SOURCE)/scripts/chroot-build bash -c 'export LANG=C LC_ALL=C; mods=($(TOOLCHAIN_MODULES)); n=0; for mod in $${mods[@]}; do n=$$((n+1)); echo "-> BUILDING $$mod ($$n of $${#mods[@]})"; lin -rc $$mod; lsh module_installed $$mod || { echo "ERROR: $$mod failed to build" >&2; exit 1; }; done' </dev/null
+	@$(ISO_SOURCE)/scripts/chroot-build bash -c 'export LANG=C LC_ALL=C; mods=($(TOOLCHAIN_MODULES)); $(STAGE1_LIN_LOOP)' </dev/null
 	@touch $@
 
 stage1-toolchain: $(ISO_STAMPS)/.stage1-toolchain
@@ -42,7 +48,7 @@ include $(ISO_SOURCE)/conf/modules.stage1
 
 $(ISO_STAMPS)/.stage1: stage1-toolchain
 	@echo stage1-build
-	@$(ISO_SOURCE)/scripts/chroot-build bash -c 'export LANG=C LC_ALL=C; mods=($$(lsh sort_by_dependency $(filter-out $(TOOLCHAIN_MODULES),$(STAGE1_MODULES)))); n=0; for mod in $${mods[@]}; do n=$$((n+1)); echo "-> BUILDING $$mod ($$n of $${#mods[@]})"; lin -rc $$mod; lsh module_installed $$mod || { echo "ERROR: $$mod failed to build" >&2; exit 1; }; done' </dev/null
+	@$(ISO_SOURCE)/scripts/chroot-build bash -c 'export LANG=C LC_ALL=C; mods=($$(lsh sort_by_dependency $(filter-out $(TOOLCHAIN_MODULES),$(STAGE1_MODULES)))); $(STAGE1_LIN_LOOP)' </dev/null
 	@touch $@
 
 stage1-build: $(ISO_STAMPS)/.stage1
