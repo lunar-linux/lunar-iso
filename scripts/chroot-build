@@ -75,7 +75,14 @@ mount_system_fs &&
 mkdir -p "$ISO_TARGET/run/lock" &&
 mkdir -p "$ISO_TARGET/run/lock/lunar" &&
 
-chroot "$ISO_TARGET" "$@"
+# On an x86_64 host, report the i686 target from uname -m inside the
+# chroot, or config.guess, lunar and the kernel build pick x86_64.
+SETARCH=()
+case "${ISO_ARCH:-}" in
+  i?86) SETARCH=(setarch i686) ;;
+esac
+
+"${SETARCH[@]}" chroot "$ISO_TARGET" "$@"
 RESULT=$?
 
 trap - EXIT INT TERM
