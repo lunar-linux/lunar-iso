@@ -19,6 +19,11 @@ echo "slibdir=/usr/lib" >> configparms &&
 echo "rtlddir=/lib" >> configparms &&
 echo "sbindir=/usr/bin" >> configparms &&
 
+# CET is x86_64 (and x32) only; configure rejects --enable-cet elsewhere
+if [ "$(arch)" == "x86_64" ]; then
+  OPTS+=" --enable-cet"
+fi &&
+
 ../configure --prefix=/usr             \
              --infodir=/usr/share/info \
              --mandir=/usr/share/man   \
@@ -26,7 +31,6 @@ echo "sbindir=/usr/bin" >> configparms &&
              --build=$BUILD  \
              --with-headers=/usr/include \
              --with-bugurl=https://github.com/lunar-linux/moonbase-core/issues \
-             --enable-cet          \
              --enable-shared       \
              --enable-kernel=4.4   \
              --enable-add-ons      \
