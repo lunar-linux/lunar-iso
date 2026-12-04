@@ -1,0 +1,28 @@
+Subject: [PATCH] squashfs: fix readahead start on 32-bit for files over 4 GiB
+
+In squashfs_readahead() the block mask is a size_t, which is 32 bits on
+32-bit architectures. ~mask is then 0xFFFxxxxx and, widened to loff_t,
+clears the upper 32 bits of the readahead position. A read beyond 4 GiB
+gets a start offset in the first 4 GiB, and readahead_expand() then
+pulls the whole range in between into the page cache.
+
+On the i686 live ISO, udev's blkid probes the end of the 16 GiB
+rootfs.img inside the squashfs; the kernel fills all memory with locked
+readahead pages and panics with "System is deadlocked on memory".
+
+Widen the mask before inverting it.
+---
+ fs/squashfs/file.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- a/fs/squashfs/file.c
++++ b/fs/squashfs/file.c
+@@ -577,7 +577,7 @@
+ 	struct squashfs_sb_info *msblk = inode->i_sb->s_fs_info;
+ 	size_t mask = (1UL << msblk->block_log) - 1;
+ 	unsigned short shift = msblk->block_log - PAGE_SHIFT;
+-	loff_t start = readahead_pos(ractl) & ~mask;
++	loff_t start = readahead_pos(ractl) & ~(loff_t)mask;
+ 	size_t len = readahead_length(ractl) + readahead_pos(ractl) - start;
+ 	struct squashfs_page_actor *actor;
+ 	unsigned int nr_pages = 0;
