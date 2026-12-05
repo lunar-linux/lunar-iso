@@ -212,6 +212,26 @@ do.
   same substitutions as the release files, instead of reading
   `BUILD/usr/share/lunar-install/motd`. Nothing else in it reads files
   written by the ISO steps.
+- **x86_64 only.** Cloud images are built for x86_64 only: the agent is
+  released for amd64 only, and the image is hybrid BIOS+UEFI, while a 32-bit
+  kernel can't be booted by the 64-bit UEFI firmware of Proxmox or cloud
+  providers. Other architectures stop before any prerequisite runs:
+
+  ```make
+  CLOUDIMAGE_ARCHES = x86_64
+
+  ifeq ($(filter $(ISO_ARCH),$(CLOUDIMAGE_ARCHES)),)
+  cloudimage:
+  	@echo "cloudimage: $(ISO_ARCH) is not supported (supported: $(CLOUDIMAGE_ARCHES))" >&2; exit 1
+  else
+  cloudimage: $(CLOUDIMAGE)
+  endif
+  ```
+
+  `scripts/build-cloudimage` checks the same at the top, using `ISO_ARCH`
+  and falling back to `uname -m`, for runs that bypass make. Adding an
+  architecture later (arm64, see `docs/arm64/plan.md`) means adding it to
+  `CLOUDIMAGE_ARCHES` and to that check.
 
 ### 3.8 Make targets
 
@@ -259,6 +279,9 @@ On one tree, after a full build:
     file lists of both `rootfs.img`s.
 11. `make cloudimage`: rebuilt after step 2 and step 5, not after step 4.
     `scripts/test-cloudimage <qcow2> both` passes.
+12. On an i686 tree, `make cloudimage` fails at once with the "not supported"
+    message, without building the kernel or anything else.
+    `scripts/build-cloudimage` run directly fails the same way.
 
 ## 6. Out of scope
 
