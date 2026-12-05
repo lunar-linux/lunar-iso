@@ -6,8 +6,8 @@ template file repackages the image in minutes. The kernel is rebuilt only when
 its config, its patches or the linux module change. Stage2 is redone only when
 the toolchain or the module set changes.
 
-Status: spec, not implemented. Branch: `bootstrap-source-build`. The cloud
-image part lands with `cloud-init-m3`, which is based on this branch.
+Status: implemented on `bootstrap-source-build`, including the cloud image,
+which was moved here from `cloud-init-m3`. §7 has the implementation notes.
 
 ## 1. Today
 
@@ -149,32 +149,37 @@ for it was still open on M3. The first ISO built with this spec is that test
 
 Runs as root, from `make iso`. In `ISO/live` (wiped first):
 
-1. Base dirs and base files (`target_base_dirs`, `aaa_base.tar.xz`).
+1. Base dirs and base files (`target_base_dirs`, `aaa_base.tar.xz`). With
+   merged /usr, `/bin`, `/sbin` and `/lib` must end up as symlinks; the
+   script checks it.
 2. Install the `conf/modules.iso` modules from the package list. A module in
    `modules.iso` with no cache is an error. This replaces the `lrm` step.
-3. Install the kernel package, then run `depmod`.
-4. Hard-link the whole cache dir (all packages, `aaa_base`, kernel tarball,
-   `packages`, `kernels`) into `ISO/live/var/cache/lunar/`, so the installer
-   on the ISO can install every module, as today.
-5. Extract moonbase and copy `depends`, as the installer does.
-6. Copy the template files that live in directories the base files leave out
-   (`pack.mk` prunes `/usr/lib`, `/usr/share` and others), for example
-   `template/usr/lib/systemd/system.conf.d/`. Whether the dracut module
-   `90lunar-live` comes from a package or from `BUILD` alone must be checked
-   during implementation. If it's untracked, it's copied here too.
-7. What `iso-files` does today, run with `ISO_TARGET=ISO/live
-   scripts/chroot-build`: delete SSH host keys, disable networkd/resolved,
-   empty `machine-id`, the random-seed, resolv.conf and dhcpcd.duid links,
+3. Install the kernel package, copy `/boot/vmlinuz-*` to `/boot/linux`, run
+   `depmod`.
+4. Extract moonbase (core and aliases, as in the build root) and copy
+   `depends`, then rebuild lunar's module index and caches.
+5. Copy `template/usr`: it lives in directories the base files leave out
+   (`pack.mk` prunes `/usr/lib`, `/usr/share` and others). The dracut module
+   `90lunar-live` belongs to the dracut package, so nothing else is needed.
+6. What `iso-files` does today, run through `scripts/chroot-build` with
+   `ISO_TARGET=ISO/live`: delete SSH host keys and the sshd enable links,
+   disable networkd/resolved, empty `machine-id`, the random-seed link,
    `/var/cache/man`, and the skel files into `/root`.
-8. `rm -rf usr/lib/python*`, then strip as `iso-strip` does today.
-9. `ldconfig` in the chroot, then `touch ISO/live/.done`.
+7. `rm -rf usr/lib/python*`, `ldconfig`, then strip as `iso-strip` does
+   today.
+8. Hard-link the whole cache dir (all packages, `aaa_base`, kernel tarball,
+   `packages`, `kernels`) into `ISO/live/var/cache/lunar/`, so the installer
+   on the ISO can install every module, as today. This comes after
+   stripping, so that nothing writes to the shared files.
+9. The resolv.conf and dhcpcd.duid links into `/tmp`, then
+   `touch ISO/live/.done`.
 
 ### 3.4 Initrd
 
 Its own rule: copy `02-lunar-live.conf` into `ISO/live/etc/dracut.conf.d/`,
-run `dracut --force /boot/initrd <kver>` in the chroot, then remove the
-config. Copy the kernel image to `ISO/live/boot/linux`. A dracut config
-change no longer recompiles the kernel.
+run `dracut -L 2 -f /boot/initrd <kver>` in the chroot (the same call as
+lunar's dracut plugin), then remove the config. A dracut config change no
+longer recompiles the kernel.
 
 ### 3.5 Overlay
 
@@ -195,16 +200,19 @@ do.
 
 - `scripts/make-squashfs` takes the source trees as arguments: rsync
   `ISO/live/` into `rootfs.img` with today's excludes, then `ISO/overlay/` on
-  top. Output: `ISO/cd/LiveOS/squashfs.img`. The 16 GiB `rootfs.img` size
-  stays (shrinking it is a separate change).
-- `ISO/cd` gets `isolinux/` (syslinux files from `ISO/live/usr/share/syslinux`,
+  top with `rsync -K`, so that the live root's directory symlinks (merged
+  /usr: `/sbin` → `usr/sbin`) survive the overlay's real directories.
+  Output: `ISO/cd/LiveOS/squashfs.img`. The 16 GiB `rootfs.img` size stays
+  (shrinking it is a separate change).
+- `ISO/cd` gets `isolinux/` (syslinux files from `BUILD/usr/share/syslinux`:
+  syslinux isn't a live module,
   `linux`, `initrd`, the templated `isolinux/*` files), `README`, and on x86_64
   `EFI/` and `loader/`.
-- `scripts/create-efi-image` reads the kernel, the initrd and `systemd-boot`
-  from `ISO/live` instead of `BUILD`.
+- `scripts/create-efi-image` reads the kernel and the initrd from
+  `ISO/cd/isolinux`, and `systemd-boot` from `BUILD`.
 - `xorriso` builds from `ISO/cd`, so the `-m` exclude list goes away.
 
-### 3.7 Cloud image (`cloud-init-m3`)
+### 3.7 Cloud image
 
 - `mkfiles/cloudimage.mk`: prerequisites as in §2 instead of
   `kernel pack installer`.
@@ -290,3 +298,18 @@ On one tree, after a full build:
 - Building only the modules whose moonbase entry changed.
 - arm64 (`docs/arm64/plan.md`), M4 and M5. The layered build is what the M4
   test ISO and the M5 release tree (`packages/`) build on.
+
+## 7. Implementation notes
+
+- `scripts/chroot-build` leaves the target's `resolv.conf` alone when
+  `CHROOT_KEEP_RESOLV=1`. Every chroot call into the live root uses it,
+  because the live root's `resolv.conf` is a symlink into `/tmp`.
+- The Makefile sets `.DELETE_ON_ERROR`, so a failed step doesn't leave a
+  newer, half-written file that make would take as done.
+  `scripts/make-squashfs` and the kernel rule write to a temporary file and
+  rename it at the end.
+- `conf/modules.all` is a prerequisite of stage2. A tree that already has
+  one keeps it until `spool/moonbase.tar.bz2` changes, so the `DETAILS.$ARCH`
+  fix only takes effect with a new moonbase or after deleting the file,
+  which means a new stage2.
+- Logs: the live root steps write to `cache/live-root.log`.
