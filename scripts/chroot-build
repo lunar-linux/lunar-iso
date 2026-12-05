@@ -45,7 +45,9 @@ function mount_system_fs ()
     fi
   fi
   mkdir -p "$ISO_TARGET/etc"
-  if [ -f /etc/resolv.conf ]; then
+  # CHROOT_KEEP_RESOLV=1 leaves the target's resolv.conf alone (the live
+  # root's is a symlink into /tmp)
+  if [ -f /etc/resolv.conf ] && [ "${CHROOT_KEEP_RESOLV:-}" != "1" ]; then
     rm -f "$ISO_TARGET/etc/resolv.conf"
     cp -L /etc/resolv.conf "$ISO_TARGET/etc/resolv.conf" || return 1
   fi

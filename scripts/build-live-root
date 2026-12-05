@@ -1,0 +1,149 @@
+#!/bin/bash
+#
+# build-live-root
+#
+# Build the live system root ($ISO_LIVE) from the package caches of the
+# build root ($ISO_TARGET/var/cache/lunar): the modules in $LIVE_MODULES
+# (conf/modules.iso), the kernel, the live configuration, stripped, plus
+# every package cache for the installer. The build root is only read.
+# Called by "make live-root" / "make iso"; see docs/build-layers.md.
+#
+# Environment (exported by the Makefile): ISO_SOURCE ISO_TARGET ISO_LIVE
+# ISO_ARCH ISO_DATE ISO_MERGED_USR, and LIVE_MODULES.
+#
+set -o pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH
+
+: "${ISO_SOURCE:?}" "${ISO_TARGET:?}" "${ISO_LIVE:?}" "${LIVE_MODULES:?}"
+
+LIVE=$ISO_LIVE
+LOG=$ISO_SOURCE/cache/live-root.log
+WORK=$ISO_SOURCE/cache/live-root
+
+msg() { echo "live-root: $*"; echo "== $*" >> "$LOG"; }
+die() { msg "ERROR: $*"; exit 1; }
+
+mkdir -p "$ISO_SOURCE/cache" "$WORK"
+: > "$LOG"
+
+# Nothing may be mounted below the live root before it is wiped
+if findmnt -rno TARGET | grep -q "^$LIVE\(/\|$\)"; then
+  die "something is mounted below $LIVE"
+fi
+rm -rf --one-file-system "$LIVE" || die "removing $LIVE"
+mkdir -p "$LIVE"
+
+# Inputs for the shared installer library (lunar-install/lib/target.lunar)
+TARGET=$LIVE
+CACHE_DIR=$ISO_TARGET/var/cache/lunar
+STATE_DIR=$ISO_TARGET/var/state/lunar
+MOONBASE_TAR=$ISO_SOURCE/spool/moonbase.tar.bz2
+NONINTERACTIVE=1
+
+for f in "$CACHE_DIR/packages" "$CACHE_DIR/kernels" "$CACHE_DIR/aaa_base.tar.xz" \
+         "$CACHE_DIR/linux-$ISO_ARCH.tar.xz" "$MOONBASE_TAR" "$STATE_DIR/depends"; do
+  [ -e "$f" ] || die "$f missing: run make kernel pack first"
+done
+
+# The live modules, in the order of the package list
+PACKAGES_LIST=$WORK/packages
+: > "$PACKAGES_LIST"
+for m in $LIVE_MODULES; do
+  grep -q "^$m:" "$CACHE_DIR/packages" || die "$m (conf/modules.iso) is not in $CACHE_DIR/packages"
+done
+while IFS= read -r line; do
+  [[ " $(echo $LIVE_MODULES) " == *" ${line%%:*} "* ]] && echo "$line"
+done < "$CACHE_DIR/packages" > "$PACKAGES_LIST"
+
+. "$ISO_SOURCE/lunar-install/lib/target.lunar"
+
+# Run commands in the live root like the build root: setarch for i686, and
+# the live root's resolv.conf left alone
+chroot_run()
+{
+  ISO_TARGET=$LIVE CHROOT_KEEP_RESOLV=1 "$ISO_SOURCE/scripts/chroot-build" "$@"
+}
+
+msg "installing $(wc -l < "$PACKAGES_LIST") packages"
+target_base_dirs >> "$LOG" 2>&1 || die "creating base directories"
+target_install_packages >> "$LOG" 2>&1 || die "installing packages"
+# target_install_packages leaves the bootloaders to the installer
+for m in lilo grub grub2; do
+  if grep -q "^$m:" "$PACKAGES_LIST"; then
+    target_install_package "$m" || die "installing $m"
+  fi
+done
+
+if [ "$ISO_MERGED_USR" = "yes" ]; then
+  for d in bin sbin lib; do
+    [ -h "$LIVE/$d" ] || die "/$d is not a symlink into /usr in the live root"
+  done
+fi
+
+msg "installing the kernel"
+( cd "$LIVE" && tar xJf "$CACHE_DIR/linux-$ISO_ARCH.tar.xz" 2> /dev/null ) || die "unpacking the kernel"
+KVER=$(cut -d: -f2 "$CACHE_DIR/kernels" | head -n 1)
+grep -q "^linux:" "$LIVE/var/state/lunar/packages" ||
+  echo "linux:${ISO_DATE}:installed:$KVER:101500KB" >> "$LIVE/var/state/lunar/packages"
+cp "$LIVE/var/state/lunar/packages" "$LIVE/var/state/lunar/packages.backup"
+KDIR=$(ls "$LIVE/lib/modules")
+[ "$(echo "$KDIR" | wc -w)" -eq 1 ] || die "expected one kernel in /lib/modules, found: $KDIR"
+VMLINUZ=$(ls "$LIVE"/boot/vmlinuz-* 2> /dev/null)
+[ "$(echo "$VMLINUZ" | wc -w)" -eq 1 ] || die "expected one /boot/vmlinuz-*, found: $VMLINUZ"
+cp "$VMLINUZ" "$LIVE/boot/linux"
+chroot_run depmod -a "$KDIR" >> "$LOG" 2>&1 || die "depmod"
+
+# Moonbase as in the build root: core and aliases only
+msg "installing moonbase"
+mkdir -p "$LIVE/var/lib/lunar" "$LIVE/var/state/lunar/moonbase"
+tar -xjf "$MOONBASE_TAR" -C "$LIVE/var/lib/lunar" moonbase/core moonbase/aliases || die "unpacking moonbase"
+mkdir -p "$LIVE/var/lib/lunar/moonbase/zlocal"
+cp "$STATE_DIR"/depends{,.backup} "$LIVE/var/state/lunar/" 2> /dev/null ||
+  cp "$STATE_DIR/depends" "$LIVE/var/state/lunar/" || die "copying depends"
+{
+  chroot_run lsh create_module_index &&
+  chroot_run lsh create_depends_cache &&
+  chroot_run lsh update_plugins
+} >> "$LOG" 2>&1 || die "updating lunar's caches"
+
+# Template files under directories the base files leave out (pack.mk
+# prunes /usr/lib, /usr/share, ...)
+if [ -d "$ISO_SOURCE/template/usr" ]; then
+  cp -r "$ISO_SOURCE/template/usr/." "$LIVE/usr/" || die "copying template/usr"
+fi
+
+# Live configuration (what iso-files did to the build root)
+msg "configuring the live system"
+rm -f "$LIVE"/etc/ssh/ssh_host_*
+for unit in sockets.target.wants/sshd.socket multi-user.target.wants/sshd.service multi-user.target.wants/sshd-keys.service; do
+  rm -f "$LIVE/etc/systemd/system/$unit"
+done
+chroot_run systemctl disable systemd-networkd systemd-resolved >> "$LOG" 2>&1 || die "disabling networkd/resolved"
+: > "$LIVE/etc/machine-id"
+mkdir -p "$LIVE/var/lib/systemd" "$LIVE/var/cache/man"
+ln -sf ../../../tmp/random-seed "$LIVE/var/lib/systemd/random-seed"
+find "$LIVE/etc/skel/" -type f -exec cp {} "$LIVE/root/" \;
+rm -rf "$LIVE"/usr/lib/python*
+
+msg "running ldconfig"
+chroot_run ldconfig >> "$LOG" 2>&1 || die "ldconfig"
+
+msg "stripping"
+find "$LIVE" -path "$LIVE/var/cache" -prune -o \
+  \( -type f \( -perm /u=x -o -name 'lib*.so*' -o -name '*.ko' \) \) \
+  -exec strip --strip-unneeded {} + >> "$LOG" 2>&1
+
+# Every package cache, for the installer. Hard links when possible: the
+# live root is only read from here on (rsync into rootfs.img copies them).
+msg "adding the package caches"
+rm -rf "$LIVE/var/cache/lunar"
+mkdir -p "$LIVE/var/cache/lunar"
+cp -al "$CACHE_DIR/." "$LIVE/var/cache/lunar/" 2> /dev/null ||
+  cp -a "$CACHE_DIR/." "$LIVE/var/cache/lunar/" || die "copying the package caches"
+
+# Last: chroot-build would replace these
+ln -sf /tmp/resolv.conf "$LIVE/etc/resolv.conf"
+ln -sf /tmp/dhcpcd.duid "$LIVE/etc/dhcpcd.duid"
+
+touch "$LIVE/.done"
+msg "done"

@@ -1,6 +1,15 @@
 #!/bin/bash
+#
+# make-squashfs OUTPUT LIVE_ROOT [OVERLAY...]
+#
+# Build the live squashfs: an ext4 rootfs.img holding LIVE_ROOT with each
+# OVERLAY merged over it, inside a squashfs at OUTPUT.
 
 set -e
+
+OUT=${1:?usage: make-squashfs OUTPUT LIVE_ROOT [OVERLAY...]}
+LIVE=${2:?usage: make-squashfs OUTPUT LIVE_ROOT [OVERLAY...]}
+shift 2
 
 # !!! DO NOT CHANGE THE IMG NAMES !!!
 # Dracut requires a very specific fs hiearchy for squashfs
@@ -10,41 +19,48 @@ set -e
 #       /LiveOS
 #          |- rootfs.img
 ROOTFSMNTDIR=$(mktemp -d /tmp/rootfs-XXXXXX)
-SFSDIR=$ISO_SOURCE/_SFS
+SFSDIR=${ISO_DIR:-$ISO_SOURCE/ISO}/sfs
 ROOTFSIMGDIR=$SFSDIR/LiveOS
 ROOTFSIMG=$ROOTFSIMGDIR/rootfs.img
 
 finishScript() {
-  umount -d $ROOTFSMNTDIR || true
-  rmdir $ROOTFSMNTDIR
-  rm -rf "$SFSDIR"
+  if mountpoint -q "$ROOTFSMNTDIR"; then
+    umount -d "$ROOTFSMNTDIR" || true
+  fi
+  if ! mountpoint -q "$ROOTFSMNTDIR"; then
+    rmdir "$ROOTFSMNTDIR"
+    rm -rf --one-file-system "$SFSDIR"
+  fi
+  rm -f "$OUT.tmp"
 }
 
 trap finishScript 0 2 3 15
 
+rm -rf --one-file-system "$SFSDIR"
 mkdir -p $ROOTFSIMGDIR
 truncate -s 16G $ROOTFSIMG
-mkfs.ext4 -O ^has_journal,^resize_inode -E lazy_itable_init=0 -m 0 -F "$ROOTFSIMG"
+mkfs.ext4 -q -O ^has_journal,^resize_inode -E lazy_itable_init=0 -m 0 -F "$ROOTFSIMG"
 tune2fs -i 0 -c 0 $ROOTFSIMG &> /dev/null
 mount $ROOTFSIMG $ROOTFSMNTDIR
-rsync -av $ISO_TARGET/ $ROOTFSMNTDIR --exclude .iso* \
-                                     --exclude .aaa_base* \
-                                     --exclude LiveOS \
-                                     --exclude boot/* \
-                                     --exclude isolinux/ \
-                                     --exclude EFI/ \
-                                     --exclude etc/lunar/local/* \
-                                     --exclude tmp/* \
-                                     --exclude var/tmp/* \
-                                     --exclude var/spool/* \
-                                     --exclude var/log/* \
-                                     --exclude usr/include \
-                                     --exclude usr/share/man \
-                                     --exclude usr/share/info \
-                                     --exclude usr/share/doc \
-                                     --exclude usr/share/gtk-doc \
-                                     --exclude usr/src \
-                                     --exclude var/state/lunar/module_history
+rsync -a "$LIVE"/ $ROOTFSMNTDIR --exclude /.done \
+                                --exclude boot/* \
+                                --exclude etc/lunar/local/* \
+                                --exclude tmp/* \
+                                --exclude var/tmp/* \
+                                --exclude var/spool/* \
+                                --exclude var/log/* \
+                                --exclude usr/include \
+                                --exclude usr/share/man \
+                                --exclude usr/share/info \
+                                --exclude usr/share/doc \
+                                --exclude usr/share/gtk-doc \
+                                --exclude usr/src \
+                                --exclude var/state/lunar/module_history
+# -K: keep the live root's directory symlinks (merged /usr: /sbin -> usr/sbin)
+for overlay in "$@"; do
+  rsync -aK "$overlay"/ $ROOTFSMNTDIR --exclude /.done
+done
 umount $ROOTFSMNTDIR
-mkdir -p $ISO_TARGET/LiveOS
-mksquashfs "$SFSDIR" "$ISO_TARGET/LiveOS/squashfs.img" -noappend -comp "xz" -no-progress
+mkdir -p "$(dirname "$OUT")"
+mksquashfs "$SFSDIR" "$OUT.tmp" -noappend -comp "xz" -no-progress -quiet
+mv "$OUT.tmp" "$OUT"

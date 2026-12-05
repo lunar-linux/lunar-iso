@@ -1,19 +1,14 @@
-.INTERMEDIATE: iso iso-target iso-modules iso-tools iso-files iso-strip iso-isolinux iso-efi iso-sfs
-.PHONY: iso-tools
+.PHONY: iso iso-tools live-root initrd iso-sfs iso-cd
+
+# The ISO is assembled outside the build root from the package caches in
+# $(ISO_TARGET)/var/cache/lunar (docs/build-layers.md). Every step is a real
+# file, so "make iso" only redoes what is older than its inputs, and the build
+# root stays usable for "make kernel", "make chroot" and later builds.
 
 iso: $(ISO_SOURCE)/lunar-$(ISO_VERSION).iso
 
 # Blank for i686 builds for now
 XORRISO_EFI_OPTS :=
-
-# Clean stage2 markers and mark the start of iso
-$(ISO_TARGET)/.iso-target: kernel pack
-	@echo iso-target
-	@rm -f $(ISO_TARGET)/.stage2*
-	@touch $@
-
-iso-target: $(ISO_TARGET)/.iso-target
-
 
 # Host system iso tools
 iso-tools:
@@ -22,147 +17,112 @@ iso-tools:
 	@which mksquashfs &> /dev/null || lin squashfs
 	@which rsync &> /dev/null || lin rsync
 
-# Remove non iso modules
+# The modules installed in the live system
 include $(ISO_SOURCE)/conf/modules.iso
 
-SYSLINUX_FILES=isolinux.bin isohdpfx.bin ldlinux.c32 libcom32.c32 libutil.c32
+CACHE_DIR = $(ISO_TARGET)/var/cache/lunar
 
-$(ISO_TARGET)/.iso-modules: iso-target $(addprefix $(ISO_TARGET)/isolinux/, $(SYSLINUX_FILES))
-	@echo iso-modules
-	@yes n | tr -d '\n' | $(ISO_SOURCE)/scripts/chroot-build lrm -n $(filter-out $(ISO_MODULES), $(ALL_MODULES))
-	@rm -rf $(ISO_TARGET)/usr/lib/python*
-	@touch $@
+# Live root: packages, kernel, live configuration, stripped
+LIVE_DONE = $(ISO_LIVE)/.done
+LIVE_TEMPLATE_FILES := $(shell find $(ISO_SOURCE)/template/usr -type f 2>/dev/null)
 
-iso-modules: $(ISO_TARGET)/.iso-modules
+live-root: $(LIVE_DONE)
 
+$(LIVE_DONE): $(CACHE_DIR)/packages $(CACHE_DIR)/aaa_base.tar.xz $(KERNEL_TARBALL) \
+		$(ISO_SOURCE)/spool/moonbase.tar.bz2 $(ISO_SOURCE)/conf/modules.iso \
+		$(ISO_SOURCE)/scripts/build-live-root $(ISO_SOURCE)/lunar-install/lib/target.lunar \
+		$(LIVE_TEMPLATE_FILES) | iso-tools
+	@echo live-root
+	@LIVE_MODULES="$(ISO_MODULES)" $(ISO_SOURCE)/scripts/build-live-root
 
-# Prepare target files
-ISO_ETC_FILES=lsb-release os-release fstab motd issue issue.net
+# The live initrd, made by dracut in the live root with the live config
+# added for the run
+LIVE_DRACUT_CONF = $(ISO_SOURCE)/template/etc/dracut.conf.d/02-lunar-live.conf
 
-$(ISO_TARGET)/etc/%: $(ISO_SOURCE)/livecd/template/etc/% iso-modules
-	@sed -e 's:%VERSION%:$(ISO_VERSION):g' -e 's:%CODENAME%:$(ISO_CODENAME):g' -e 's:%DATE%:$(ISO_DATE):g' -e 's:%KERNEL%:$(ISO_KERNEL):g' -e 's:%CNAME%:$(ISO_CNAME):g' -e 's:%COPYRIGHTYEAR%:$(ISO_COPYRIGHTYEAR):g' -e 's:%LABEL%:LUNAR_$(ISO_MAJOR):' $< > $@
+initrd: $(ISO_LIVE)/boot/initrd
 
-# Symlinks need special care
-$(ISO_TARGET)/.iso-files: iso-target
-	@echo iso-files
-	@rm -f $(ISO_TARGET)/etc/dracut.conf.d/02-lunar-live.conf $(ISO_TARGET)/etc/ssh/ssh_host_*
-	@for unit in sockets.target.wants/sshd.socket multi-user.target.wants/sshd.service multi-user.target.wants/sshd-keys.service ; do \
-	  rm -f $(ISO_TARGET)/etc/systemd/system/$$unit ; \
-	done
-	@$(ISO_SOURCE)/scripts/chroot-build bash -c 'for unit in systemd-networkd systemd-resolved ; do systemctl disable $$unit; done'
-	@[ ! -d $(ISO_TARGET)/etc/dracut.conf.d ] || rmdir --ignore-fail-on-non-empty $(ISO_TARGET)/etc/dracut.conf.d
-	@cp -r $(ISO_SOURCE)/livecd/template/etc/systemd $(ISO_TARGET)/etc
-	@> $(ISO_TARGET)/etc/machine-id
-	@ln -sf ../../../tmp/random-seed $(ISO_TARGET)/var/lib/systemd/random-seed
-	@mkdir -p $(ISO_TARGET)/var/cache/man
-	@find $(ISO_TARGET)/etc/skel/ -type f -exec cp {} $(ISO_TARGET)/root/ \;
-	@ln -sf /tmp/resolv.conf $(ISO_TARGET)/etc/resolv.conf
-	@ln -sf /tmp/dhcpcd.duid $(ISO_TARGET)/etc/dhcpcd.duid
-	@touch $@
+$(ISO_LIVE)/boot/initrd: $(LIVE_DONE) $(LIVE_DRACUT_CONF)
+	@echo initrd
+	@set -e; \
+	kver=$$(ls $(ISO_LIVE)/lib/modules); \
+	[ $$(echo $$kver | wc -w) -eq 1 ] || { echo "initrd: expected one kernel in $(ISO_LIVE)/lib/modules, found: $$kver" >&2; exit 1; }; \
+	install -Dm644 $(LIVE_DRACUT_CONF) $(ISO_LIVE)/etc/dracut.conf.d/02-lunar-live.conf; \
+	rc=0; \
+	ISO_TARGET=$(ISO_LIVE) CHROOT_KEEP_RESOLV=1 $(ISO_SOURCE)/scripts/chroot-build \
+	  dracut -L 2 -f /boot/initrd.tmp $$kver || rc=$$?; \
+	rm -f $(ISO_LIVE)/etc/dracut.conf.d/02-lunar-live.conf; \
+	[ $$rc -eq 0 ] || exit $$rc; \
+	mv $(ISO_LIVE)/boot/initrd.tmp $@
 
-iso-files: $(ISO_TARGET)/.iso-files $(addprefix $(ISO_TARGET)/etc/, $(ISO_ETC_FILES))
+# Squashfs: the live root with the overlay merged over it
+SQUASHFS = $(ISO_CD)/LiveOS/squashfs.img
 
+iso-sfs: $(SQUASHFS)
 
-# Strip executables and libraries
-$(ISO_TARGET)/.iso-strip: iso-modules
-	@echo iso-strip
-	@find $(ISO_TARGET) \( -type f -perm /u=x -o -name 'lib*.so*' -o -name '*.ko' \) -exec strip --strip-unneeded {} \;
-	@touch $@
+$(SQUASHFS): $(LIVE_DONE) $(OVERLAY_DONE) $(ISO_SOURCE)/scripts/make-squashfs | iso-tools
+	@echo squashfs
+	@$(ISO_SOURCE)/scripts/make-squashfs $@ $(ISO_LIVE) $(ISO_OVERLAY)
 
-iso-strip: $(ISO_TARGET)/.iso-strip
+# The ISO 9660 tree. The boot loader files come from the build root, the
+# kernel and initrd from the live root.
+SYSLINUX_FILES = isolinux.bin isohdpfx.bin ldlinux.c32 libcom32.c32 libutil.c32
+ISOLINUX_FILES = README f1.txt f2.txt f3.txt generate-iso.sh isolinux.cfg
 
+CD_FILES = $(addprefix $(ISO_CD)/isolinux/, $(SYSLINUX_FILES) $(ISOLINUX_FILES) linux initrd) \
+	$(ISO_CD)/README $(SQUASHFS)
 
-# Copy the isolinux files to the target
-ISOLINUX_FILES=README f1.txt f2.txt f3.txt generate-iso.sh isolinux.cfg
+$(addprefix $(ISO_CD)/isolinux/, $(SYSLINUX_FILES)): $(ISO_CD)/isolinux/%: $(ISO_STAMPS)/.stage2
+	@install -Dm644 $(ISO_TARGET)/usr/share/syslinux/$* $@
 
-.SECONDARY: $(addprefix $(ISO_TARGET)/usr/share/syslinux/, $(SYSLINUX_FILES))
-$(addprefix $(ISO_TARGET)/usr/share/syslinux/, $(SYSLINUX_FILES)): $(ISO_TARGET)/.iso-isolinux
-	@test -f $@
-	@touch $@
+$(ISO_CD)/isolinux/linux: $(LIVE_DONE)
+	@install -Dm644 $(ISO_LIVE)/boot/linux $@
 
-$(ISO_TARGET)/isolinux/isolinux.bin: $(ISO_TARGET)/usr/share/syslinux/isolinux.bin
-	@cp $< $@
+$(ISO_CD)/isolinux/initrd: $(ISO_LIVE)/boot/initrd
+	@install -Dm644 $< $@
 
-$(ISO_TARGET)/isolinux/isohdpfx.bin: $(ISO_TARGET)/usr/share/syslinux/isohdpfx.bin
-	@cp $< $@
+$(ISO_CD)/isolinux/%: $(ISO_SOURCE)/isolinux/% $(ISO_SOURCE)/conf/config
+	@mkdir -p $(dir $@)
+	@$(SUBST) $< > $@
 
-$(ISO_TARGET)/isolinux/ldlinux.c32: $(ISO_TARGET)/usr/share/syslinux/ldlinux.c32
-	@cp $< $@
+$(ISO_CD)/isolinux/%: $(ISO_SOURCE)/isolinux/%.$(ISO_ARCH) $(ISO_SOURCE)/conf/config
+	@mkdir -p $(dir $@)
+	@$(SUBST) $< > $@
 
-$(ISO_TARGET)/isolinux/libcom32.c32: $(ISO_TARGET)/usr/share/syslinux/libcom32.c32
-	@cp $< $@
+$(ISO_CD)/README: $(ISO_SOURCE)/template/README $(ISO_SOURCE)/conf/config
+	@mkdir -p $(dir $@)
+	@$(SUBST) $< > $@
 
-$(ISO_TARGET)/isolinux/libutil.c32: $(ISO_TARGET)/usr/share/syslinux/libutil.c32
-	@cp $< $@
+# EFI for USB and CD (x86_64 only: a 32-bit kernel can't be booted by
+# 64-bit UEFI firmware)
+ifeq ($(ISO_ARCH),x86_64)
+SYSTEMD_BOOT = $(ISO_TARGET)/usr/lib/systemd/boot/efi/systemd-bootx64.efi
+EFIBOOT_IMG = $(ISO_SOURCE)/efiboot.img
 
-$(ISO_TARGET)/boot/linux: $(ISO_TARGET)/.iso-isolinux
-	@test -f $@
-	@touch $@
+CD_FILES += $(ISO_CD)/EFI/BOOT/BOOTx64.EFI $(ISO_CD)/loader/loader.conf \
+	$(ISO_CD)/loader/entries/lunariso-x86_64.conf $(EFIBOOT_IMG)
 
-$(ISO_TARGET)/isolinux/linux: $(ISO_TARGET)/boot/linux
-	@cp $< $@
+XORRISO_EFI_OPTS := -append_partition 2 0xef $(EFIBOOT_IMG) -eltorito-alt-boot -e --interval:appended_partition_2:all:: -no-emul-boot -isohybrid-gpt-basdat
 
-$(ISO_TARGET)/boot/initrd: $(ISO_TARGET)/.iso-isolinux
-	@test -f $@
-	@touch $@
+$(ISO_CD)/EFI/BOOT/BOOTx64.EFI: $(ISO_STAMPS)/.stage2
+	@install -Dm644 $(SYSTEMD_BOOT) $@
 
-$(ISO_TARGET)/isolinux/initrd: $(ISO_TARGET)/boot/initrd
-	@cp $< $@
+$(ISO_CD)/loader/loader.conf: $(ISO_SOURCE)/efiboot/loader/loader.conf
+	@install -Dm644 $< $@
 
-$(ISO_TARGET)/isolinux/%: $(ISO_SOURCE)/isolinux/% $(ISO_TARGET)/.iso-isolinux
-	@sed -e 's:%VERSION%:$(ISO_VERSION):g' -e 's:%CODENAME%:$(ISO_CODENAME):g' -e 's:%DATE%:$(ISO_DATE):g' -e 's:%KERNEL%:$(ISO_KERNEL):g' -e 's:%CNAME%:$(ISO_CNAME):g' -e 's:%COPYRIGHTYEAR%:$(ISO_COPYRIGHTYEAR):g' -e 's:%LABEL%:LUNAR_$(ISO_MAJOR):' $< > $@
+$(ISO_CD)/loader/entries/lunariso-x86_64.conf: $(ISO_SOURCE)/efiboot/loader/entries/lunariso-x86_64-cd.conf $(ISO_SOURCE)/conf/config
+	@mkdir -p $(dir $@)
+	@$(SUBST) $< > $@
 
-$(ISO_TARGET)/isolinux/%: $(ISO_SOURCE)/isolinux/%.$(ISO_ARCH) $(ISO_TARGET)/.iso-isolinux
-	@sed -e 's:%VERSION%:$(ISO_VERSION):g' -e 's:%CODENAME%:$(ISO_CODENAME):g' -e 's:%DATE%:$(ISO_DATE):g' -e 's:%KERNEL%:$(ISO_KERNEL):g' -e 's:%CNAME%:$(ISO_CNAME):g' -e 's:%COPYRIGHTYEAR%:$(ISO_COPYRIGHTYEAR):g' -e 's:%LABEL%:LUNAR_$(ISO_MAJOR):' $< > $@
-
-$(ISO_TARGET)/.iso-isolinux: iso-target
-	@echo iso-isolinux
-	@mkdir -p $(ISO_TARGET)/isolinux
-	@touch $@
-
-iso-isolinux: $(ISO_TARGET)/.iso-isolinux $(addprefix $(ISO_TARGET)/isolinux/, $(SYSLINUX_FILES)) $(ISO_TARGET)/isolinux/linux $(ISO_TARGET)/isolinux/initrd $(addprefix $(ISO_TARGET)/isolinux/, $(ISOLINUX_FILES))
-
-# Setup EFI for USB and CD
-$(ISO_TARGET)/.iso-efi: iso-target
-	@echo "Setting up iso-efi"
-	@mkdir -p $(ISO_TARGET)/EFI/BOOT $(ISO_TARGET)/loader/entries $(ISO_TARGET)/EFI/lunariso
-	@touch $@
-
-$(ISO_TARGET)/EFI/BOOT/BOOTx64.EFI: $(ISO_TARGET)/usr/lib/systemd/boot/efi/systemd-bootx64.efi
-	@cp $< $@
-
-$(ISO_TARGET)/loader/loader.conf: $(ISO_SOURCE)/efiboot/loader/loader.conf
-	@cp $< $@
-
-$(ISO_TARGET)/loader/entries/lunariso-x86_64.conf: $(ISO_SOURCE)/efiboot/loader/entries/lunariso-x86_64-cd.conf $(ISO_TARGET)/.iso-efi
-	@sed -e 's:%VERSION%:$(ISO_VERSION):g' -e 's:%CODENAME%:$(ISO_CODENAME):g' -e 's:%DATE%:$(ISO_DATE):g' -e 's:%LABEL%:LUNAR_$(ISO_MAJOR):' $< > $@
-
-$(ISO_SOURCE)/efiboot.img: $(ISO_TARGET)/.iso-efi
+$(EFIBOOT_IMG): $(ISO_CD)/isolinux/linux $(ISO_CD)/isolinux/initrd $(ISO_STAMPS)/.stage2 \
+		$(shell find $(ISO_SOURCE)/efiboot -type f) $(ISO_SOURCE)/scripts/create-efi-image $(ISO_SOURCE)/conf/config
 	@echo "Creating EFI boot image"
 	@$(ISO_SOURCE)/scripts/create-efi-image
-
-ifeq ($(ISO_ARCH),x86_64)
-XORRISO_EFI_OPTS := -append_partition 2 0xef $(ISO_SOURCE)/efiboot.img -eltorito-alt-boot -e --interval:appended_partition_2:all:: -no-emul-boot -isohybrid-gpt-basdat
-iso-efi: $(ISO_TARGET)/.iso-efi $(ISO_TARGET)/EFI/BOOT/BOOTx64.EFI $(ISO_TARGET)/loader/loader.conf $(ISO_TARGET)/loader/entries/lunariso-x86_64.conf $(ISO_SOURCE)/efiboot.img
-else
-iso-efi:
-	@$(SHELL) -c true
 endif
 
-# Generate squashfs image
-$(ISO_TARGET)/.iso-sfs: iso-target iso-strip installer
-	@echo "Preparing squashfs image"
-	@mkdir -p $(ISO_TARGET)/LiveOS
-	@touch $@
-
-$(ISO_TARGET)/LiveOS/squashfs.img: $(ISO_TARGET)/.iso-sfs
-	@echo "Creating squashfs image"
-	@$(ISO_SOURCE)/scripts/make-squashfs
-
-iso-sfs: $(ISO_TARGET)/LiveOS/squashfs.img
+iso-cd: $(CD_FILES)
 
 # Generate the actual image
-$(ISO_SOURCE)/lunar-$(ISO_VERSION).iso: iso-tools iso-files iso-isolinux iso-efi iso-strip iso-sfs
+$(ISO_SOURCE)/lunar-$(ISO_VERSION).iso: $(CD_FILES) | iso-tools
 	@echo iso
 	@xorriso -as mkisofs \
 	-iso-level 3 \
@@ -175,29 +135,10 @@ $(ISO_SOURCE)/lunar-$(ISO_VERSION).iso: iso-tools iso-files iso-isolinux iso-efi
 	-eltorito-boot isolinux/isolinux.bin \
 	-eltorito-catalog isolinux/boot.cat \
 	-no-emul-boot -boot-load-size 4 -boot-info-table \
-	-isohybrid-mbr $(ISO_TARGET)/isolinux/isohdpfx.bin \
+	-isohybrid-mbr $(ISO_CD)/isolinux/isohdpfx.bin \
 	--mbr-force-bootable \
 	$(XORRISO_EFI_OPTS) \
-	-m '$(ISO_TARGET)/.*' \
-	-m '$(ISO_TARGET)/boot' \
-	-m '$(ISO_TARGET)/bin' \
-	-m '$(ISO_TARGET)/sbin' \
-	-m '$(ISO_TARGET)/usr' \
-	-m '$(ISO_TARGET)/dev' \
-	-m '$(ISO_TARGET)/etc' \
-	-m '$(ISO_TARGET)/home' \
-	-m '$(ISO_TARGET)/lib*' \
-	-m '$(ISO_TARGET)/root' \
-	-m '$(ISO_TARGET)/var' \
-	-m '$(ISO_TARGET)/media' \
-	-m '$(ISO_TARGET)/mnt' \
-	-m '$(ISO_TARGET)/opt' \
-	-m '$(ISO_TARGET)/run' \
-	-m '$(ISO_TARGET)/proc' \
-	-m '$(ISO_TARGET)/srv' \
-	-m '$(ISO_TARGET)/sys' \
-	-m '$(ISO_TARGET)/tmp' \
 	-publisher "Lunar Linux - http://www.lunar-linux.org/" \
 	-volid 'LUNAR_$(ISO_MAJOR)' \
-	-appid 'Lunar-$(ISO_VERSION)' $(ISO_TARGET)
+	-appid 'Lunar-$(ISO_VERSION)' $(ISO_CD)
 	@mv $@.tmp $@

@@ -42,15 +42,27 @@ ISO_TARGET = $(ISO_SOURCE)/BUILD
 # persistent stamp directory for tracking build progress
 ISO_STAMPS = $(ISO_SOURCE)/stamps
 
+# the images are assembled outside the build root (docs/build-layers.md):
+# ISO_LIVE is the live system, ISO_OVERLAY the small files merged over it in
+# the squashfs, ISO_CD the ISO 9660 tree
+ISO_DIR = $(ISO_SOURCE)/ISO
+ISO_LIVE = $(ISO_DIR)/live
+ISO_OVERLAY = $(ISO_DIR)/overlay
+ISO_CD = $(ISO_DIR)/cd
+
 ###export ISO_SOURCE ISO_TARGET ISO_MAJOR ISO_MINOR ISO_VERSION ISO_CODENAME \
 ###       ISO_DATE ISO_CNAME ISO_KVER ISO_PVER ISO_GRSVER ISO_LUNAR_MODULE \
 ###       ISO_KSUFFIX ISO_MAKES ISO_REDUCE ISO_BUILD ISO_KARCH ISO_GCCARCH
 
 export ISO_SOURCE ISO_TARGET ISO_BUILD ISO_VERSION ISO_CODENAME ISO_DATE ISO_LABEL ISO_MAJOR \
        ISO_ARCH ISO_GCCARCH BOOTSTRAP_HOST BOOTSTRAP_TARGET BOOTSTRAP_CROSS_TARGET \
-       BOOTSTRAP_JOBS MOONBASE_URL ISO_LD_LINUX ISO_MERGED_USR
+       BOOTSTRAP_JOBS MOONBASE_URL ISO_LD_LINUX ISO_MERGED_USR \
+       ISO_DIR ISO_LIVE ISO_OVERLAY ISO_CD
 
 .SUFFIXES:
+
+# a failed recipe must not leave a newer, half-written target behind
+.DELETE_ON_ERROR:
 
 include mkfiles/bootstrap.mk
 include mkfiles/download.mk
@@ -62,7 +74,11 @@ include mkfiles/installer.mk
 include mkfiles/iso.mk
 
 clean:
-	rm -rf $(ISO_TARGET) $(ISO_SOURCE)/{spool,cache,stamps,efiboot.img}
+	rm -rf --one-file-system $(ISO_TARGET) $(ISO_DIR) $(ISO_SOURCE)/{spool,cache,stamps,efiboot.img}
+
+# remove the assembled images only; the build root and its caches stay
+clean-iso:
+	rm -rf --one-file-system $(ISO_DIR) $(ISO_SOURCE)/efiboot.img $(ISO_SOURCE)/lunar-$(ISO_VERSION).iso
 
 # Convenient target for development
 chroot:

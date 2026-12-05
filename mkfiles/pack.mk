@@ -1,10 +1,10 @@
-.INTERMEDIATE: pack pack-base
+.PHONY: pack pack-base
 
 pack: pack-base
 
 
 # Create listing of all potention installed files
-$(ISO_TARGET)/.aaa_base.found: stage2
+$(ISO_TARGET)/.aaa_base.found: $(ISO_STAMPS)/.stage2
 	@echo pack-find
 	@find $(ISO_TARGET) ! -path '$(ISO_TARGET)/.*' -a \
 	! -path '$(ISO_TARGET)/etc/machine-id' -a \
@@ -32,7 +32,7 @@ $(ISO_TARGET)/.aaa_base.found: stage2
 	-path '$(ISO_TARGET)/var/state/lunar' \) -prune > $@
 
 # Create listing of all installed files
-$(ISO_TARGET)/.aaa_base.tracked: stage2
+$(ISO_TARGET)/.aaa_base.tracked: $(ISO_STAMPS)/.stage2
 	@echo pack-tracked
 	@sort -u $(ISO_TARGET)/var/log/lunar/install/* > $@
 

@@ -1,6 +1,7 @@
 *~
 /*.iso
 /BUILD/
+/ISO/
 /spool/
 /cache/
 /conf/config

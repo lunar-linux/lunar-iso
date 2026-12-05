@@ -112,7 +112,7 @@ stage2-moonbase: $(ISO_STAMPS)/.stage2-moonbase
 
 # build all the require modules for the iso
 $(ISO_SOURCE)/conf/modules.all: $(ISO_SOURCE)/spool/moonbase.tar.bz2
-	@echo ALL_MODULES=`tar -tf $< | sed -n 's@^moonbase/core/\([^/]*/\)*\([^/]\+\)/DETAILS$$@\2@p'` > $@
+	@echo ALL_MODULES=`tar -tf $< | sed -n 's@^moonbase/core/\([^/]*/\)*\([^/]\+\)/DETAILS\(\.$(ISO_ARCH)\)\?$$@\2@p' | sort -u` > $@
 
 ifneq ($(MAKECMDGOALS),clean)
 -include $(ISO_SOURCE)/conf/modules.all
@@ -148,6 +148,30 @@ $(ISO_STAMPS)/.stage2: stage2-toolchain
 
 stage2-build: $(ISO_STAMPS)/.stage2
 
-$(ISO_TARGET)/var/cache/lunar/packages: stage2-build
+# The package list both images install from: the installed modules of the
+# build root without the kernel, which is packaged separately. Regenerated
+# whenever lunar's state changes (a later "lin" in make chroot reaches the
+# images), but only rewritten when its content changes, so that rebuilding
+# the kernel doesn't make the images look stale.
+$(ISO_TARGET)/var/cache/lunar/packages: $(ISO_STAMPS)/.stage2 $(wildcard $(ISO_TARGET)/var/state/lunar/packages)
 	@mkdir -p $(ISO_TARGET)/var/cache/lunar
-	@cp $(ISO_TARGET)/var/state/lunar/packages $@
+	@grep -v $(foreach m,$(KERNEL_MODULES),-e '^$(m):') $(ISO_TARGET)/var/state/lunar/packages > $@.tmp || true
+	@if cmp -s $@.tmp $@; then rm $@.tmp; else echo package-list; mv $@.tmp $@; fi
+
+
+# Copy zlocal from the template into the build root again, so that zpatches
+# and module overrides added after stage2 are used by later builds (the
+# kernel). Removed zpatches are removed from the build root as well.
+ZLOCAL_SOURCE = $(ISO_SOURCE)/template/var/lib/lunar/moonbase/zlocal
+ZLOCAL_FILES := $(shell find $(ZLOCAL_SOURCE) -type f 2>/dev/null)
+
+$(ISO_STAMPS)/.zlocal-sync: $(ISO_STAMPS)/.stage2 $(ZLOCAL_FILES)
+	@echo zlocal-sync
+	@mkdir -p $(ISO_TARGET)/var/lib/lunar/moonbase/zlocal/_patches
+	@rsync -a $(ZLOCAL_SOURCE)/ $(ISO_TARGET)/var/lib/lunar/moonbase/zlocal/
+	@rsync -a --delete $(ZLOCAL_SOURCE)/_patches/ $(ISO_TARGET)/var/lib/lunar/moonbase/zlocal/_patches/
+	@$(ISO_SOURCE)/scripts/check-zlocal-versions $(ISO_TARGET)/var/lib/lunar/moonbase
+	@touch $@
+
+.PHONY: zlocal-sync
+zlocal-sync: $(ISO_STAMPS)/.zlocal-sync

@@ -13,12 +13,13 @@ finishScript() {
 trap finishScript 0 2 3 15
 
 if [ ! -d "$(dirname $BOOTIMGFILE)" ]; then
-  echo "Missing EFI dir in $ISO_TARGET, previous step failed..."
+  echo "Missing directory for $BOOTIMGFILE, previous step failed..."
   exit 1
 fi
 
-efiboot_files=("$ISO_TARGET/boot/linux"
-	       "$ISO_TARGET/boot/initrd"
+# the kernel and initrd of the ISO, systemd-boot from the build root
+efiboot_files=("$ISO_CD/isolinux/linux"
+	       "$ISO_CD/isolinux/initrd"
 	       "$ISO_TARGET/usr/lib/systemd/boot/efi/systemd-bootx64.efi"
 	       "$ISO_SOURCE/efiboot/loader")
 
@@ -29,7 +30,7 @@ truncate -s $bootimgsize $BOOTIMGFILE
 mkfs.fat -n LUNAR_EFI $BOOTIMGFILE > /dev/null
 mount $BOOTIMGFILE $MNTDIR
 mkdir -p "$MNTDIR/EFI/BOOT" "$MNTDIR/lunar/boot" "$MNTDIR/loader/entries"
-cp $ISO_TARGET/boot/{linux,initrd} $MNTDIR/lunar/boot/
+cp "$ISO_CD"/isolinux/{linux,initrd} $MNTDIR/lunar/boot/
 cp $ISO_TARGET/usr/lib/systemd/boot/efi/systemd-bootx64.efi $MNTDIR/EFI/BOOT/BOOTx64.EFI
 cp $ISO_SOURCE/efiboot/loader/loader.conf $MNTDIR/loader/loader.conf
 sed -e "s:%VERSION%:${ISO_VERSION}:g" \
