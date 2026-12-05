@@ -10,6 +10,7 @@ CLOUDIMAGE_ARCHES = x86_64
 
 CLOUDIMAGE_INPUTS = $(ISO_TARGET)/var/cache/lunar/packages \
 	$(ISO_TARGET)/var/cache/lunar/aaa_base.tar.xz $(KERNEL_TARBALL) \
+	$(PACKAGE_CACHES) \
 	$(ISO_SOURCE)/spool/moonbase.tar.bz2 \
 	$(ISO_SOURCE)/scripts/build-cloudimage \
 	$(wildcard $(ISO_SOURCE)/lunar-install/lib/*.lunar) \

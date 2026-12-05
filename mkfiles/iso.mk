@@ -21,6 +21,9 @@ iso-tools:
 include $(ISO_SOURCE)/conf/modules.iso
 
 CACHE_DIR = $(ISO_TARGET)/var/cache/lunar
+# The package caches themselves: a module rebuilt at the same version (same
+# package list) still reaches the images
+PACKAGE_CACHES := $(wildcard $(CACHE_DIR)/*-$(ISO_BUILD).tar.xz)
 
 # Live root: packages, kernel, live configuration, stripped
 LIVE_DONE = $(ISO_LIVE)/.done
@@ -31,7 +34,7 @@ live-root: $(LIVE_DONE)
 $(LIVE_DONE): $(CACHE_DIR)/packages $(CACHE_DIR)/aaa_base.tar.xz $(KERNEL_TARBALL) \
 		$(ISO_SOURCE)/spool/moonbase.tar.bz2 $(ISO_SOURCE)/conf/modules.iso \
 		$(ISO_SOURCE)/scripts/build-live-root $(ISO_SOURCE)/lunar-install/lib/target.lunar \
-		$(LIVE_TEMPLATE_FILES) | iso-tools
+		$(LIVE_TEMPLATE_FILES) $(PACKAGE_CACHES) | iso-tools
 	@echo live-root
 	@LIVE_MODULES="$(ISO_MODULES)" $(ISO_SOURCE)/scripts/build-live-root
 

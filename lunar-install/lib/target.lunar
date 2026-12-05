@@ -26,6 +26,7 @@
 #   TARGET_EXCLUDE space separated modules not to install (besides the
 #                  bootloaders, which are installed on request only)
 #   NONINTERACTIVE 1 when no user is present (no prompts, progress to stdout)
+#   TARGET_ARCH    architecture of the target (default: the running one)
 
 CACHE_DIR=${CACHE_DIR:-/var/cache/lunar}
 STATE_DIR=${STATE_DIR:-/var/state/lunar}
@@ -79,7 +80,8 @@ target_base_dirs()
   mkdir -p bin boot dev etc home lib mnt media
   mkdir -p proc root sbin srv tmp usr var opt
   mkdir -p sys
-  if [ "$(arch)" == "x86_64" ]; then
+  # TARGET_ARCH: image builds run on a build host of another arch
+  if [ "${TARGET_ARCH:-$(arch)}" == "x86_64" ]; then
     ln -sf lib lib64
     ln -sf lib usr/lib64
   fi

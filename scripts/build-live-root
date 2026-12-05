@@ -40,6 +40,7 @@ CACHE_DIR=$ISO_TARGET/var/cache/lunar
 STATE_DIR=$ISO_TARGET/var/state/lunar
 MOONBASE_TAR=$ISO_SOURCE/spool/moonbase.tar.bz2
 export NONINTERACTIVE=1
+export TARGET_ARCH=$ISO_ARCH
 
 for f in "$CACHE_DIR/packages" "$CACHE_DIR/kernels" "$CACHE_DIR/aaa_base.tar.xz" \
          "$CACHE_DIR/linux-$ISO_ARCH.tar.xz" "$MOONBASE_TAR" "$STATE_DIR/depends"; do
