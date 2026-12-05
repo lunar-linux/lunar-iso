@@ -1,0 +1,26 @@
+#!/bin/bash
+#
+# check-stage2-modules CORE_DIR MODULE...
+#
+# Fail unless every MODULE is a module in CORE_DIR (the build root's
+# moonbase/core). conf/modules.all comes from spool/moonbase.tar.bz2, the
+# build root's moonbase from whatever tarball was there when stage2 unpacked
+# it; when the two differ, lin would only fail hours into stage2.
+#
+set -o pipefail
+
+CORE=${1:?usage: check-stage2-modules CORE_DIR MODULE...}
+shift
+
+[ -d "$CORE" ] || { echo "ERROR: $CORE does not exist" >&2; exit 1; }
+
+missing=$(LC_ALL=C comm -13 \
+  <(find "$CORE" -name DETAILS -o -name 'DETAILS.*' | sed 's@.*/\([^/]*\)/DETAILS[^/]*$@\1@' | LC_ALL=C sort -u) \
+  <(printf '%s\n' "$@" | LC_ALL=C sort -u)) || exit 1
+
+if [ -n "$missing" ]; then
+  echo "ERROR: not in $CORE: $(tr "\n" " " <<< "$missing")" >&2
+  echo "The build root's moonbase is older or newer than spool/moonbase.tar.bz2." >&2
+  echo "Run make clean, or remove stamps/.stage2-extract-moonbase to unpack it again." >&2
+  exit 1
+fi

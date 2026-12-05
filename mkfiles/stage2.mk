@@ -110,9 +110,15 @@ $(ISO_STAMPS)/.stage2-moonbase: stage2-base stage2-modules stage2-extract-moonba
 stage2-moonbase: $(ISO_STAMPS)/.stage2-moonbase
 
 
-# build all the require modules for the iso
-$(ISO_SOURCE)/conf/modules.all: $(ISO_SOURCE)/spool/moonbase.tar.bz2
-	@echo ALL_MODULES=`tar -tf $< | sed -n 's@^moonbase/core/\([^/]*/\)*\([^/]\+\)/DETAILS\(\.$(ISO_ARCH)\)\?$$@\2@p' | sort -u` > $@
+# build all the require modules for the iso. The list is recomputed on every
+# run (the tarball can be replaced by an older copy, which its mtime wouldn't
+# show) and rewritten only when it changes.
+.PHONY: FORCE
+FORCE:
+
+$(ISO_SOURCE)/conf/modules.all: $(ISO_SOURCE)/spool/moonbase.tar.bz2 FORCE
+	@echo ALL_MODULES=`tar -tf $< | sed -n 's@^moonbase/core/\([^/]*/\)*\([^/]\+\)/DETAILS\(\.$(ISO_ARCH)\)\?$$@\2@p' | LC_ALL=C sort -u` > $@.tmp
+	@if cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; fi
 
 ifneq ($(MAKECMDGOALS),clean)
 -include $(ISO_SOURCE)/conf/modules.all
@@ -129,8 +135,13 @@ include $(ISO_SOURCE)/conf/modules.exclude
 STAGE2_LIN_CHECK = v=$$(lvu installed $$mod); ls /var/cache/lunar/$$mod-$$v-*.tar.xz > /dev/null 2>&1 || { echo "ERROR: $$mod left no package cache for version $$v" >&2; exit 1; }
 STAGE2_LIN_LOOP = n=0; for mod in $${mods[@]}; do n=$$((n+1)); echo "-> BUILDING $$mod ($$n of $${\#mods[@]})"; lin -c $$mod || { echo "ERROR: $$mod failed to build" >&2; exit 1; }; $(STAGE2_LIN_CHECK); done
 
+# Every module must be in the build root's moonbase before hours of lin
+STAGE2_CHECK = $(ISO_SOURCE)/scripts/check-stage2-modules $(ISO_TARGET)/var/lib/lunar/moonbase/core
+STAGE2_BUILD_MODULES = $(filter-out $(KERNEL_MODULES) $(STAGE2_MODULES) $(EXCLUDE_MODULES),$(ALL_MODULES))
+
 $(ISO_STAMPS)/.stage2-toolchain: stage2-moonbase stage2-spool $(ISO_SOURCE)/conf/modules.all
 	@echo stage2-toolchain
+	@$(STAGE2_CHECK) $(STAGE2_MODULES)
 	@ASK_FOR_REBUILDS=n PROMPT_DELAY=0 $(ISO_SOURCE)/scripts/chroot-build bash -c 'export LANG=C LC_ALL=C; mods=($(STAGE2_MODULES)); $(STAGE2_LIN_LOOP)' </dev/null
 	@touch $@
 
@@ -138,8 +149,9 @@ stage2-toolchain: $(ISO_STAMPS)/.stage2-toolchain
 
 $(ISO_STAMPS)/.stage2: stage2-toolchain
 	@echo stage2-build
+	@$(STAGE2_CHECK) $(STAGE2_BUILD_MODULES)
 	@cp /etc/resolv.conf $(ISO_TARGET)/etc/resolv.conf
-	@ASK_FOR_REBUILDS=n PROMPT_DELAY=0 $(ISO_SOURCE)/scripts/chroot-build bash -c 'export LANG=C LC_ALL=C; mods=($$(lsh sort_by_dependency $(filter-out $(KERNEL_MODULES) $(STAGE2_MODULES) $(EXCLUDE_MODULES),$(ALL_MODULES)))); $(STAGE2_LIN_LOOP)' </dev/null
+	@ASK_FOR_REBUILDS=n PROMPT_DELAY=0 $(ISO_SOURCE)/scripts/chroot-build bash -c 'export LANG=C LC_ALL=C; mods=($$(lsh sort_by_dependency $(STAGE2_BUILD_MODULES))); $(STAGE2_LIN_LOOP)' </dev/null
 	# Rebuild systemd again to enable cryptsetup (cyclic dependency)
 	@perl -pe -i 'if(/^systemd:cryptsetup/) { s/:off:/:on:/; }' $(ISO_TARGET)/var/state/lunar/depends
 	@ASK_FOR_REBUILDS=n PROMPT_DELAY=0 $(ISO_SOURCE)/scripts/chroot-build bash -c 'mod=systemd; lin -c $$mod || { echo "ERROR: $$mod failed to rebuild" >&2; exit 1; }; $(STAGE2_LIN_CHECK)' </dev/null
