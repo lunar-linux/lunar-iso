@@ -14,7 +14,6 @@ ISO_MODULES=acl            \
             dosfstools     \
             dracut         \
             e2fsprogs      \
-            e3             \
             ed             \
             elfutils       \
             expat          \
@@ -36,7 +35,6 @@ ISO_MODULES=acl            \
             iputils        \
             iptables       \
             irssi          \
-            jfsutils       \
             json-c         \
             kbd            \
             kmod           \
@@ -66,7 +64,6 @@ ISO_MODULES=acl            \
             mpfr           \
             nano           \
             ncurses        \
-            netcat         \
             ntfs-3g        \
             openssh        \
             openssl        \
