@@ -1,0 +1,269 @@
+# Layered ISO and cloud image builds
+
+**Goal:** after one full build, `make iso` and `make cloudimage` redo only
+the layers whose inputs changed. Changing the installer, the live config or a
+template file repackages the image in minutes. The kernel is rebuilt only when
+its config, its patches or the linux module change. Stage2 is redone only when
+the toolchain or the module set changes.
+
+Status: spec, not implemented. Branch: `bootstrap-source-build`. The cloud
+image part lands with `cloud-init-m3`, which is based on this branch.
+
+## 1. Today
+
+`BUILD` (`ISO_TARGET`) is a single tree that goes stage2 → kernel → pack →
+ISO, and the ISO steps change it in place:
+
+| Step                                              | What it does to `BUILD`                                                                                     |
+|---------------------------------------------------|-------------------------------------------------------------------------------------------------------------|
+| `iso-modules`                                     | `lrm` of every module not in `conf/modules.iso`, deletes `/usr/lib/python*`                                 |
+| `iso-strip`                                       | strips every executable, library and kernel module                                                          |
+| `iso-files`                                       | deletes SSH host keys and the live dracut config, disables networkd/resolved, copies the live systemd units |
+| `kernel`                                          | renames `/boot/vmlinuz-*` and the initramfs to `/boot/linux` and `/boot/initrd`                             |
+| `installer`, `iso-isolinux`, `iso-efi`, `iso-sfs` | write `README`, `isolinux/`, `EFI/`, `loader/` and `LiveOS/` into the root of `BUILD`                       |
+
+The ISO filesystem is `BUILD` itself; `xorriso` hides the system directories
+with `-m`.
+
+Consequences:
+
+- After one `make iso`, `BUILD` can't build anything anymore, and the only way
+  back is a fresh stage2 or a hand-made `BUILD.stage2` copy.
+- `template/` is copied into `BUILD` only by `stage2-base` and
+  `stage2-extract-moonbase`. Later zlocal changes, like a new zpatch, have to
+  be copied in by hand.
+- Most of the ISO steps are `.INTERMEDIATE` names or marker files with no real
+  inputs. Once they exist, make treats them as done:
+  - `$(ISO_TARGET)/sbin/lunar-install` has no prerequisites, so `make iso`
+    after an edit under `lunar-install/` silently keeps the old installer;
+  - `LiveOS/squashfs.img` depends only on the `.iso-sfs` marker;
+  - the final ISO depends on the phony `iso-tools`, so it's rewritten on every
+    `make iso`, even when nothing changed.
+- `make cloudimage` (on `cloud-init-m3`) already builds from the package
+  caches without touching `BUILD`, but its target is `kernel pack installer`:
+  step names, not files. Once the qcow2 exists it's never rebuilt.
+
+## 2. Design
+
+### Trees
+
+| Tree                | Role                                                                                     | Changed by                                   |
+|---------------------|------------------------------------------------------------------------------------------|----------------------------------------------|
+| `BUILD/`            | build root, never trimmed: stage2, the kernel, any later `lin`                           | stage2, `make kernel`, `make chroot` + `lin` |
+| `ISO/live/`         | live system: packages, kernel and initrd from the caches, stripped, live config applied  | `make iso`                                   |
+| `ISO/overlay/`      | small files merged over `ISO/live` in the squashfs: installer, live units, release files | `make iso`                                   |
+| `ISO/cd/`           | ISO 9660 tree: `isolinux/`, `EFI/`, `loader/`, `LiveOS/squashfs.img`, `README`           | `make iso`                                   |
+| `cache/cloudimage/` | cloud image work dir (exists today)                                                      | `make cloudimage`                            |
+
+`ISO/` is a new top-level directory, ignored by git and removed by
+`make clean` and by a new `make clean-iso`, which leaves `BUILD/` alone.
+
+The package caches in `BUILD/var/cache/lunar` are the interface between the
+build root and both images. Stage2 already fails when a module leaves no
+cache (`STAGE2_LIN_CHECK`), so the caches are complete.
+
+### Layers and their inputs
+
+Every layer is a real file, so make rebuilds it only when one of its inputs is
+newer:
+
+| Layer (file)                                             | Inputs                                                                                                                                                                            |
+|----------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| stage2: `stamps/.stage2`                                 | as today                                                                                                                                                                          |
+| zlocal sync: `stamps/.zlocal-sync`                       | everything under `template/var/lib/lunar/moonbase/zlocal/`                                                                                                                        |
+| package list: `BUILD/var/cache/lunar/packages`           | `BUILD/var/state/lunar/packages`                                                                                                                                                  |
+| base files: `BUILD/var/cache/lunar/aaa_base.tar.xz`      | `stamps/.stage2`                                                                                                                                                                  |
+| kernel: `BUILD/var/cache/lunar/linux-$(ISO_ARCH).tar.xz` | `kernels/conf/generic.$(ISO_ARCH)`, `stamps/.zlocal-sync`, the linux module's `DETAILS` in `BUILD`                                                                                |
+| live root: `ISO/live/.done`                              | package list, base files, kernel, `conf/modules.iso`, the template files copied into it (§3.3)                                                                                    |
+| initrd: `ISO/live/boot/initrd`                           | `ISO/live/.done`, `template/etc/dracut.conf.d/02-lunar-live.conf`                                                                                                                 |
+| overlay: `ISO/overlay/.done`                             | `lunar-install/**`, `livecd/template/**`, `template/README`, `template/motd`, `spool/moonbase.tar.bz2`, `conf/config`                                                             |
+| squashfs: `ISO/cd/LiveOS/squashfs.img`                   | `ISO/live/.done`, `ISO/overlay/.done`, `scripts/make-squashfs`                                                                                                                    |
+| boot files: `ISO/cd/isolinux/*`, `efiboot.img`           | kernel image and initrd in `ISO/live`, `isolinux/*`, `efiboot/**`                                                                                                                 |
+| ISO: `lunar-$(ISO_VERSION).iso`                          | squashfs, boot files                                                                                                                                                              |
+| cloud image: `lunar-$(ISO_VERSION).qcow2`                | package list, base files, kernel, `scripts/build-cloudimage`, `lunar-install/lib/*.lunar`, `conf/cloudimage.exclude`, `livecd/template/etc/*`, `template/README`, `template/motd` |
+
+`iso-tools` becomes an order-only prerequisite (`| iso-tools`), so
+`make iso` with nothing changed does nothing.
+
+What a change costs:
+
+| You change                               | Redone                                                      |
+|------------------------------------------|-------------------------------------------------------------|
+| `lunar-install/`, `livecd/template/`     | overlay, squashfs, ISO; cloud image                         |
+| `02-lunar-live.conf`                     | initrd, boot files, ISO                                     |
+| `conf/modules.iso`                       | live root, initrd, squashfs, ISO                            |
+| a module, via `make chroot` + `lin foo`  | package list, live root, initrd, squashfs, ISO; cloud image |
+| `kernels/conf/generic.*`, a linux zpatch | kernel, then everything after it                            |
+| the toolchain, the module set, moonbase  | stage2 (full build)                                         |
+
+The squashfs compression dominates the cheap rebuilds; expect a few minutes.
+The live root takes a few minutes more (unpacking about 170 packages and
+stripping).
+
+## 3. Changes
+
+### 3.1 Build root
+
+- **zlocal sync (new, `mkfiles/stage2.mk`):** copy `template/.../zlocal/` into
+  `BUILD/var/lib/lunar/moonbase/zlocal/` and run `check-zlocal-versions`, as
+  `stage2-extract-moonbase` does today. Use `rsync -a --delete` on
+  `zlocal/_patches/`, so a removed zpatch is removed from `BUILD` too.
+  `stage2-extract-moonbase` calls the same recipe.
+- **`modules.all`:** match `DETAILS` and `DETAILS.$(ISO_ARCH)`, then
+  `sort -u`. Today modules with only an arch file, such as lunar-cloud-init
+  with `DETAILS.x86_64`, are never built in stage2:
+
+  ```make
+  sed -n 's@^moonbase/core/\([^/]*/\)*\([^/]\+\)/DETAILS\(\.$(ISO_ARCH)\)\?$$@\2@p' | sort -u
+  ```
+
+- **Package list:** regenerate `BUILD/var/cache/lunar/packages` from
+  `BUILD/var/state/lunar/packages` without the kernel modules
+  (`$(KERNEL_MODULES)`), instead of copying it once at the end of stage2. A
+  module rebuilt later with `lin` then reaches both images.
+- **Kernel (`mkfiles/kernel.mk`):**
+  - prerequisites as in §2 instead of `stage2`;
+  - `lin -c linux` in `BUILD` as today, but leave `/boot` alone: no rename to
+    `linux` and `initrd`. The kernel package already contains
+    `/boot/vmlinuz-<ver>` and `System.map` (checked on the 2 Dec x86_64 build);
+  - the `linux-$(ISO_ARCH).tar.xz` and `kernels` packaging stays as it is.
+- **Base files (`mkfiles/pack.mk`):** unchanged, but depend on
+  `stamps/.stage2` only. They capture untracked files from right after
+  stage2, so experiments in `make chroot` don't leak into them. Delete
+  `aaa_base.tar.xz` to recapture on purpose.
+
+### 3.2 Shared install code
+
+The live root is installed with the functions from
+`lunar-install/lib/target.lunar` (`target_base_dirs`,
+`target_install_package`, the moonbase and depends steps), the same code the
+interactive installer and `build-cloudimage` use. That file comes from
+`cloud-init-m3` commit `e1c39ca` ("Move non-interactive install steps into
+target.lunar"). It applies cleanly to this branch and is cherry-picked first.
+
+That commit refactored the interactive installer, and the regression test
+for it was still open on M3. The first ISO built with this spec is that test
+(§5).
+
+### 3.3 Live root (`scripts/build-live-root`, new)
+
+Runs as root, from `make iso`. In `ISO/live` (wiped first):
+
+1. Base dirs and base files (`target_base_dirs`, `aaa_base.tar.xz`).
+2. Install the `conf/modules.iso` modules from the package list. A module in
+   `modules.iso` with no cache is an error. This replaces the `lrm` step.
+3. Install the kernel package, then run `depmod`.
+4. Hard-link the whole cache dir (all packages, `aaa_base`, kernel tarball,
+   `packages`, `kernels`) into `ISO/live/var/cache/lunar/`, so the installer
+   on the ISO can install every module, as today.
+5. Extract moonbase and copy `depends`, as the installer does.
+6. Copy the template files that live in directories the base files leave out
+   (`pack.mk` prunes `/usr/lib`, `/usr/share` and others), for example
+   `template/usr/lib/systemd/system.conf.d/`. Whether the dracut module
+   `90lunar-live` comes from a package or from `BUILD` alone must be checked
+   during implementation. If it's untracked, it's copied here too.
+7. What `iso-files` does today, run with `ISO_TARGET=ISO/live
+   scripts/chroot-build`: delete SSH host keys, disable networkd/resolved,
+   empty `machine-id`, the random-seed, resolv.conf and dhcpcd.duid links,
+   `/var/cache/man`, and the skel files into `/root`.
+8. `rm -rf usr/lib/python*`, then strip as `iso-strip` does today.
+9. `ldconfig` in the chroot, then `touch ISO/live/.done`.
+
+### 3.4 Initrd
+
+Its own rule: copy `02-lunar-live.conf` into `ISO/live/etc/dracut.conf.d/`,
+run `dracut --force /boot/initrd <kver>` in the chroot, then remove the
+config. Copy the kernel image to `ISO/live/boot/linux`. A dracut config
+change no longer recompiles the kernel.
+
+### 3.5 Overlay
+
+`ISO/overlay` is wiped and refilled every time it's rebuilt; it takes seconds:
+
+- `make -C lunar-install install DESTDIR=ISO/overlay`;
+- `moonbase.tar.bz2`, `README` and `motd`, as `installer.mk` writes them
+  today;
+- `livecd/template/etc/systemd` and the `ISO_ETC_FILES` (`lsb-release`,
+  `os-release`, `fstab`, `motd`, `issue`, `issue.net`) with the usual `sed`
+  substitutions.
+
+Because the overlay is rebuilt from scratch, a file deleted from
+`lunar-install/` disappears from the ISO, which in-place reinstalling couldn't
+do.
+
+### 3.6 Squashfs and ISO
+
+- `scripts/make-squashfs` takes the source trees as arguments: rsync
+  `ISO/live/` into `rootfs.img` with today's excludes, then `ISO/overlay/` on
+  top. Output: `ISO/cd/LiveOS/squashfs.img`. The 16 GiB `rootfs.img` size
+  stays (shrinking it is a separate change).
+- `ISO/cd` gets `isolinux/` (syslinux files from `ISO/live/usr/share/syslinux`,
+  `linux`, `initrd`, the templated `isolinux/*` files), `README`, and on x86_64
+  `EFI/` and `loader/`.
+- `scripts/create-efi-image` reads the kernel, the initrd and `systemd-boot`
+  from `ISO/live` instead of `BUILD`.
+- `xorriso` builds from `ISO/cd`, so the `-m` exclude list goes away.
+
+### 3.7 Cloud image (`cloud-init-m3`)
+
+- `mkfiles/cloudimage.mk`: prerequisites as in §2 instead of
+  `kernel pack installer`.
+- `scripts/build-cloudimage`: generate `motd` from `template/motd` with the
+  same substitutions as the release files, instead of reading
+  `BUILD/usr/share/lunar-install/motd`. Nothing else in it reads files
+  written by the ISO steps.
+
+### 3.8 Make targets
+
+| Target              | Does                                                        |
+|---------------------|-------------------------------------------------------------|
+| `make` / `make iso` | everything needed for the ISO, rebuilding only stale layers |
+| `make cloudimage`   | the same for the qcow2                                      |
+| `make kernel`       | only the kernel package                                     |
+| `make live-root`    | stop after `ISO/live`, to inspect it                        |
+| `make clean-iso`    | remove `ISO/`, the ISO and `efiboot.img`; keep `BUILD/`     |
+| `make clean`        | as today, plus `ISO/`                                       |
+
+## 4. Existing trees
+
+- `/usr/src/lunar-iso` on .200 (x86_64, built 2 Dec): its `BUILD` has already
+  been trimmed by `iso-modules`, so it can't be reused as a build root. The
+  first build with this spec there is a full build.
+- `/usr/src/lunar-iso-i686`: `BUILD.stage2` and `stamps.stage2` are a clean
+  snapshot. Restoring it once and running the new `make iso` avoids a full
+  i686 build. The `BUILD.*` and `stamps.*` snapshots aren't needed afterwards.
+
+## 5. Acceptance
+
+On one tree, after a full build:
+
+1. `make iso` again: nothing is rebuilt, and the ISO's mtime doesn't change.
+2. Edit a file under `lunar-install/`, then `make iso`: only the overlay,
+   squashfs and ISO are redone, with no `lin` and no dracut. The new file is in
+   the ISO's `rootfs.img`.
+3. Delete a file from `lunar-install/`: it's gone from the next ISO.
+4. Touch `02-lunar-live.conf`: only the initrd, boot files and ISO are redone.
+5. `make chroot`, `lin` a small module: the next `make iso` and
+   `make cloudimage` contain the new version.
+6. Add a linux zpatch under `template/`: `make iso` rebuilds the kernel with
+   the patch applied and everything after it, without copying anything by
+   hand.
+7. `make chroot` works after `make iso`, and `lin` in it still works.
+8. The ISO boots in QEMU and Proxmox, BIOS and UEFI:
+   `scripts/test-kernel-iso iso <iso>` gives `BOOTED`.
+9. A full interactive install from that ISO works, BIOS and UEFI (the open
+   regression test for `target.lunar`).
+10. Compared with the last ISO built the old way, the live root has the same
+    modules installed (`/var/state/lunar/packages`) and no files missing
+    beyond the expected differences (Python, the leftovers of `lrm`). Diff the
+    file lists of both `rootfs.img`s.
+11. `make cloudimage`: rebuilt after step 2 and step 5, not after step 4.
+    `scripts/test-cloudimage <qcow2> both` passes.
+
+## 6. Out of scope
+
+- Shrinking `rootfs.img` to its content.
+- Refreshing moonbase without a new stage2.
+- Building only the modules whose moonbase entry changed.
+- arm64 (`docs/arm64/plan.md`), M4 and M5. The layered build is what the M4
+  test ISO and the M5 release tree (`packages/`) build on.
