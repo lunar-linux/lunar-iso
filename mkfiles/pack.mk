@@ -8,6 +8,7 @@ $(ISO_TARGET)/.aaa_base.found: $(ISO_STAMPS)/.stage2
 	@echo pack-find
 	@find $(ISO_TARGET) ! -path '$(ISO_TARGET)/.*' -a \
 	! -path '$(ISO_TARGET)/etc/machine-id' -a \
+	! -path '$(ISO_TARGET)/etc/resolv.conf' -a \
 	! -path '$(ISO_TARGET)/etc/ssh/ssh_host_*' -a \
 	! -path '$(ISO_TARGET)/etc/dracut.conf.d/02-lunar-live.conf' \
 	-printf '/%P\n' \( \
