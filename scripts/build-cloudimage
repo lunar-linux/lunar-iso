@@ -20,6 +20,17 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH
 OUT=${1:?usage: build-cloudimage OUTPUT.qcow2}
 : "${ISO_SOURCE:?}" "${ISO_TARGET:?}" "${ISO_VERSION:?}"
 
+# Cloud images are x86_64 only: lunar-cloud-init is released for amd64
+# only, and the image boots under UEFI, which can't start a 32-bit kernel
+# on the 64-bit firmware of Proxmox and cloud providers. Keep this list in
+# sync with CLOUDIMAGE_ARCHES in mkfiles/cloudimage.mk.
+CLOUDIMAGE_ARCHES="x86_64"
+ARCH=${ISO_ARCH:-$(uname -m)}
+if [[ " $CLOUDIMAGE_ARCHES " != *" $ARCH "* ]]; then
+  echo "cloudimage: $ARCH is not supported (supported: $CLOUDIMAGE_ARCHES)" >&2
+  exit 1
+fi
+
 SIZE=${CLOUDIMAGE_SIZE:-8G}
 WORK=$ISO_SOURCE/cache/cloudimage
 RAW=$WORK/disk.raw
@@ -58,7 +69,6 @@ STATE_DIR=$ISO_TARGET/var/state/lunar
 PACKAGES_LIST=$CACHE_DIR/packages
 KERNEL_LIST=$CACHE_DIR/kernels
 MOONBASE_TAR=$ISO_SOURCE/spool/moonbase.tar.bz2
-MOTD_FILE=$ISO_TARGET/usr/share/lunar-install/motd
 TARGET_EXCLUDE=$(grep -v -e '^#' -e '^[[:space:]]*$' "$ISO_SOURCE/conf/cloudimage.exclude" 2> /dev/null | xargs)
 KEYMAP=us
 CONSOLEFONT=
@@ -67,7 +77,7 @@ TZ=UTC
 unset EDITOR
 
 for f in "$PACKAGES_LIST" "$KERNEL_LIST" "$MOONBASE_TAR" "$CACHE_DIR/aaa_base.tar.xz" "$STATE_DIR/depends"; do
-  [ -e "$f" ] || die "$f missing: run make kernel pack installer first"
+  [ -e "$f" ] || die "$f missing: run make kernel pack first"
 done
 # The image needs these core modules (moonbase-core since 2026-11-30); a
 # stage2 tree built from an older moonbase lacks them
@@ -115,6 +125,8 @@ for f in lsb-release os-release issue issue.net; do
   subst "$ISO_SOURCE/livecd/template/etc/$f" > "$RELEASE_ROOT/etc/$f"
 done
 subst "$ISO_SOURCE/template/README" > "$RELEASE_ROOT/README"
+MOTD_FILE=$RELEASE_ROOT/motd
+subst "$ISO_SOURCE/template/motd" > "$MOTD_FILE"
 
 # ---------------------------------------------------------------- install
 TARGET=$T
