@@ -36,8 +36,8 @@
 # up a serial console for grub2); with both, the guest agent reports the
 # system state, the mounts, swap, merged /usr and failed units.
 #
-# Exit status: 0 when the installed system boots and systemd reports
-# "running"; 1 otherwise.
+# Exit status: 0 when the installed system boots from the disk (root on
+# /dev/sda, no live boot options) and systemd reports "running"; 1 otherwise.
 #
 set -o pipefail
 
@@ -296,6 +296,7 @@ qm agent "$VMID" ping &> /dev/null || die "the guest agent in the installed syst
 
 CHECKS='echo "state: $(systemctl is-system-running --wait)"
 echo "kernel: $(uname -rm)"
+echo "cmdline: $(cat /proc/cmdline)"
 echo "root: $(findmnt -no SOURCE,FSTYPE /)"
 echo "boot: $(findmnt -no SOURCE,FSTYPE /boot)"
 echo "swap: $(swapon --noheadings --show=NAME | xargs)"
@@ -307,13 +308,27 @@ OUT=$(qm guest exec "$VMID" --timeout 300 -- bash -c "$CHECKS" |
   die "running the checks through the guest agent failed"
 echo "$OUT" | sed 's/^/  /'
 STATE=$(echo "$OUT" | sed -n 's/^state: //p')
+ROOTDEV=$(echo "$OUT" | sed -n 's/^root: \([^ ]*\).*/\1/p')
+CMDLINE=$(echo "$OUT" | sed -n 's/^cmdline: //p')
 
 qm shutdown "$VMID" --timeout 120 &> /dev/null || qm stop "$VMID" &> /dev/null
 
-if [ "$STATE" = "running" ]; then
+# The installed system, not the ISO again: root on the disk the installer
+# partitioned (scsi0 is /dev/sda), and not a live boot
+PROBLEMS=()
+case $ROOTDEV in
+  /dev/sda[0-9]*) ;;
+  *) PROBLEMS+=("root is on \"$ROOTDEV\", not on the installed disk /dev/sda") ;;
+esac
+case " $CMDLINE " in
+  *" rd.live"*|*"root=live:"*) PROBLEMS+=("the kernel command line is a live boot: $CMDLINE") ;;
+esac
+[ "$STATE" = "running" ] || PROBLEMS+=("systemd is \"$STATE\", not \"running\"")
+
+if [ ${#PROBLEMS[@]} -eq 0 ]; then
   RESULT=0
-  msg "PASS: the installed system boots and systemd is running"
+  msg "PASS: the installed system boots from the disk and systemd is running"
 else
-  msg "FAIL: systemd is \"$STATE\" in the installed system, not \"running\""
+  for p in "${PROBLEMS[@]}"; do msg "FAIL: $p"; done
 fi
 exit $RESULT
