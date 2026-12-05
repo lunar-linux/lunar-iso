@@ -2,6 +2,7 @@
 /*.iso
 /BUILD/
 /ISO/
+/stamps/
 /spool/
 /cache/
 /conf/config
