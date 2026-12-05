@@ -27,7 +27,7 @@ PACKAGE_CACHES := $(wildcard $(CACHE_DIR)/*-$(ISO_BUILD).tar.xz)
 
 # Live root: packages, kernel, live configuration, stripped
 LIVE_DONE = $(ISO_LIVE)/.done
-LIVE_TEMPLATE_FILES := $(shell find $(ISO_SOURCE)/template/usr -type f 2>/dev/null)
+LIVE_TEMPLATE_FILES := $(shell find $(ISO_SOURCE)/template/usr 2>/dev/null)
 
 live-root: $(LIVE_DONE)
 

@@ -11,9 +11,10 @@ ISO_ETC_FILES = lsb-release os-release fstab motd issue issue.net
 SUBST = sed -e 's:%VERSION%:$(ISO_VERSION):g' -e 's:%CODENAME%:$(ISO_CODENAME):g' -e 's:%DATE%:$(ISO_DATE):g' -e 's:%KERNEL%:$(ISO_KERNEL):g' -e 's:%CNAME%:$(ISO_CNAME):g' -e 's:%COPYRIGHTYEAR%:$(ISO_COPYRIGHTYEAR):g' -e 's:%LABEL%:LUNAR_$(ISO_MAJOR):'
 
 # Generated files inside lunar-install/ are left out: they are outputs of
-# the recipe and would make the overlay look stale after every build.
-OVERLAY_INPUTS := $(shell find $(ISO_SOURCE)/lunar-install $(ISO_SOURCE)/livecd/template -type f \
-	! -name '*~' ! -path '$(ISO_SOURCE)/lunar-install/sbin/lunar-install' \
+# the recipe and would make the overlay look stale after every build. The
+# directories are inputs too: deleting a file changes its directory.
+OVERLAY_INPUTS := $(shell find $(ISO_SOURCE)/lunar-install $(ISO_SOURCE)/livecd/template \
+	\( -type d -o -type f \) ! -name '*~' ! -path '$(ISO_SOURCE)/lunar-install/sbin/lunar-install' \
 	! -path '$(ISO_SOURCE)/lunar-install/etc/config' 2>/dev/null) \
 	$(ISO_SOURCE)/template/README $(ISO_SOURCE)/template/motd \
 	$(ISO_SOURCE)/spool/moonbase.tar.bz2 $(ISO_SOURCE)/conf/config \

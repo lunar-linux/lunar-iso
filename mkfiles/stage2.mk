@@ -163,7 +163,8 @@ $(ISO_TARGET)/var/cache/lunar/packages: $(ISO_STAMPS)/.stage2 $(wildcard $(ISO_T
 # and module overrides added after stage2 are used by later builds (the
 # kernel). Removed zpatches are removed from the build root as well.
 ZLOCAL_SOURCE = $(ISO_SOURCE)/template/var/lib/lunar/moonbase/zlocal
-ZLOCAL_FILES := $(shell find $(ZLOCAL_SOURCE) -type f 2>/dev/null)
+# files and directories: deleting a zpatch changes its directory
+ZLOCAL_FILES := $(shell find $(ZLOCAL_SOURCE) 2>/dev/null)
 
 $(ISO_STAMPS)/.zlocal-sync: $(ISO_STAMPS)/.stage2 $(ZLOCAL_FILES)
 	@echo zlocal-sync
