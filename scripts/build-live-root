@@ -34,11 +34,12 @@ rm -rf --one-file-system "$LIVE" || die "removing $LIVE"
 mkdir -p "$LIVE"
 
 # Inputs for the shared installer library (lunar-install/lib/target.lunar)
+# shellcheck disable=SC2034
 TARGET=$LIVE
 CACHE_DIR=$ISO_TARGET/var/cache/lunar
 STATE_DIR=$ISO_TARGET/var/state/lunar
 MOONBASE_TAR=$ISO_SOURCE/spool/moonbase.tar.bz2
-NONINTERACTIVE=1
+export NONINTERACTIVE=1
 
 for f in "$CACHE_DIR/packages" "$CACHE_DIR/kernels" "$CACHE_DIR/aaa_base.tar.xz" \
          "$CACHE_DIR/linux-$ISO_ARCH.tar.xz" "$MOONBASE_TAR" "$STATE_DIR/depends"; do
@@ -72,6 +73,22 @@ for m in lilo grub grub2; do
   if grep -q "^$m:" "$PACKAGES_LIST"; then
     target_install_package "$m" || die "installing $m"
   fi
+done
+
+# Runtime libraries of modules that aren't live modules: programs from the
+# live modules link them (depmod needs libgcc_s). The old ISO build got them
+# because lrm left them behind when it removed gcc. Patterns are tar
+# wildcards on the member names, which lunar stores as absolute paths.
+LIVE_EXTRA_FILES=(
+  "gcc /usr/lib/libgcc_s.so.1 /usr/lib/libstdc++.so.6 /usr/lib/libstdc++.so.6.*"
+)
+for entry in "${LIVE_EXTRA_FILES[@]}"; do
+  read -r m patterns <<< "$entry"
+  v=$(grep "^$m:" "$CACHE_DIR/packages" | cut -d: -f4)
+  [ -n "$v" ] || die "$m is not in $CACHE_DIR/packages"
+  # shellcheck disable=SC2086 # the patterns are split, but not globbed (set -f)
+  xz -dc "$CACHE_DIR/$m-$v"-*.tar.xz | ( set -f; cd "$LIVE" && tar x --wildcards $patterns ) 2>> "$LOG" ||
+    die "extracting $patterns from $m"
 done
 
 if [ "$ISO_MERGED_USR" = "yes" ]; then

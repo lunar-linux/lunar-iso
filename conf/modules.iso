@@ -3,6 +3,7 @@ ISO_MODULES=acl            \
             bash           \
             btrfs-progs    \
             bzip2          \
+            ca-certificates \
             coreutils      \
             cpio           \
             cracklib       \
