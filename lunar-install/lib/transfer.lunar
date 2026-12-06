@@ -136,6 +136,9 @@ transfer()
 # --  AUTO-GENERATED FILE DO NOT MODIFY --
 kernel_cmdline+=" rd.auto=1"
 mdadmconf="yes"
+# mdadm doesn't load the md driver itself: without it udev can't assemble
+# the arrays and the initramfs waits for the root device forever
+force_drivers+=" md_mod "
 EOF
           fi
         fi
