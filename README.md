@@ -160,11 +160,12 @@ pick them up without a new stage2.
 
 ## Testing
 
-| Script                         | What it tests                                                       |
-|--------------------------------|---------------------------------------------------------------------|
-| `scripts/test-cloudimage`      | boots the qcow2 in QEMU with a NoCloud seed and checks provisioning |
-| `scripts/test-install-proxmox` | runs the installer in a throwaway Proxmox VM and boots the result   |
-| `scripts/test-kernel-iso`      | boots any kernel against an existing ISO in QEMU                    |
+| Script                         | What it tests                                                                            |
+|--------------------------------|------------------------------------------------------------------------------------------|
+| `scripts/test-cloudimage`      | boots the qcow2 in QEMU with a NoCloud seed and checks provisioning                      |
+| `scripts/test-install`         | runs the installer in a throwaway VM (QEMU/KVM here, or Proxmox VE) and boots the result |
+| `scripts/test-install-proxmox` | `test-install` on a Proxmox VE node (`-H proxmox`)                                       |
+| `scripts/test-kernel-iso`      | boots any kernel against an existing ISO in QEMU                                         |
 
 Each script explains its options in its header.
 

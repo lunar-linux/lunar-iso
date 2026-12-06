@@ -1,0 +1,708 @@
+#!/bin/bash
+#
+# test-install [options] ISO
+#
+# Regression test for the interactive installer: creates a throwaway VM,
+# boots ISO, drives lunar-install over the serial console (express
+# partitioning, the default boot loader, the precompiled kernel, a root
+# password), reboots into the installed system, logs in over serial and
+# checks it. The VM is destroyed when the test passes and kept for
+# inspection when it fails.
+#
+# Two hosts (-H):
+#   qemu      (default) plain QEMU/KVM on this machine, no network (the
+#             installer needs none): the disks are qcow2
+#             files in a work directory, OVMF comes from edk2-ovmf
+#             (/usr/share/edk2/x64) or qemu's bundled firmware. Needs
+#             qemu-system-x86_64, qemu-img, python3 and /dev/kvm; no root
+#   proxmox   a Proxmox VE node (run it there, as root): qm and pvesm.
+#             scripts/test-install-proxmox is this with -H proxmox
+#
+# The live ISO runs the installer on the VGA console and on the serial
+# console; the test drives the serial one. Follow it with "tail -f" on the
+# serial log. The driver is test-install-driver.py, next to this script.
+#
+# ISO is a file. With -H proxmox it may also be a volume id such as
+# cephfs:iso/lunar-2.0.0-x86_64.iso (a file is copied into the ISO storage
+# when it isn't there yet).
+#
+# Options:
+#   -H HOST     qemu (default) or proxmox
+#   -i ID       qemu: a name for the VM (default: the process id);
+#               proxmox: the VM id (default: the next free one)
+#   -w DIR      qemu: work directory for the disks, firmware variables and
+#               sockets (default: ${TMPDIR:-/var/tmp}/test-install-ID)
+#   -s STORAGE  proxmox: storage for the VM disk (default: local-lvm)
+#   -S STORAGE  proxmox: storage for ISO files (default: local)
+#   -b BRIDGE   proxmox: network bridge (default: vmbr0)
+#   -v VLAN     proxmox: VLAN tag for the network interface (default: 210;
+#               -v "" for none)
+#   -m MB       memory (default: 2048)
+#   -c N        cores (default: 2)
+#   -d GB       disk size (default: 16)
+#   -u          boot with UEFI (OVMF, q35) and install systemd-boot;
+#               x86_64 ISOs only. Default: BIOS (SeaBIOS) and grub2
+#   -n          install to an NVMe disk (QEMU nvme device; with proxmox it
+#               is added through the VM's "args", so STORAGE must give a
+#               file or block device path) instead of a virtio SCSI disk
+#   -r N        install / on a RAID array over N disks (N >= 2): the disks
+#               are partitioned through the guest agent in the live system,
+#               then the installer's RAID step (W) creates md0 and / goes on
+#               it. Each disk gets a GPT with a BIOS boot partition (BIOS,
+#               grub2 goes on every member disk) or a 512 MiB EFI system
+#               partition (UEFI, -u: the first disk's is /boot for
+#               systemd-boot), then a Linux RAID partition. SCSI disks only
+#   -l LEVEL    RAID level for -r: 1 (default) or 5 (needs 3 or more disks)
+#   -B          with -r and BIOS: leave out the BIOS boot partitions, so
+#               grub2 can't be installed. Checks that the installer says so
+#               and warns before leaving, then fixes the partition types
+#               through the guest agent (as a user would in the installer's
+#               shell), retries from the boot loader step and goes on with
+#               the normal checks
+#   -f FS       / on FS: ext4, xfs, btrfs, ext3 or ext2. Without -r the disk
+#               is partitioned through the guest agent (a BIOS boot
+#               partition or, with -u, a 512 MiB EFI system partition, then
+#               /) instead of express partitioning, and / is FS with no
+#               separate /boot, so with BIOS grub2 reads the kernels from FS.
+#               With -u the installer must first refuse to install without a
+#               vfat /boot; the test then adds the EFI system partition as
+#               /boot. With -r, md0 is formatted as FS. Checks that / is FS
+#               and that the swap file is active. SCSI disks only
+#   -x N        with -r, after the checks pass: remove member disk N (0 is
+#               the first, /dev/sda) from the VM, boot again and check that
+#               the system comes up with md0 active but degraded
+#   -p PASS     root password to set (default: lunar-test)
+#   -t MIN      timeout for the package transfer (default: 60)
+#   -T MIN      time limit for the whole test (default: 45): past it the
+#               test fails, naming the phase it was in and showing the end
+#               of the console, and keeps the VM for inspection
+#   -k          keep the VM, also when the test passes
+#   -o FILE     serial console log (default: ./test-install-ID.log)
+#
+# Environment (qemu): OVMF_CODE and OVMF_VARS override the firmware files.
+#
+# Every wait reports once a minute what it waits for and the last console
+# output, so a hang shows while it happens.
+#
+# Checks: with BIOS, root logs in on the serial console (the installer sets
+# up a serial console for grub2); with both, the guest agent reports the
+# system state, the mounts, swap, merged /usr and failed units. Swap must
+# be active and / must be ext4 (or the -f filesystem).
+#
+# Exit status: 0 when the installed system boots from the disk (root on
+# /dev/sda, or /dev/nvme0n1 with -n; no live boot options) and systemd
+# reports "running"; 1 otherwise.
+#
+set -o pipefail
+
+HOST=qemu VMID='' WORK='' DISK_STORAGE=local-lvm ISO_STORAGE=local BRIDGE=vmbr0 VLAN=210 MEM=2048 CORES=2
+DISK_GB=16 UEFI='' NVME='' ROOTFS='' RAID='' LEVEL=1 DEGRADE='' BREAKBOOT='' PASSWORD=lunar-test TRANSFER_MIN=60 TOTAL_MIN=45 KEEP='' LOG=''
+
+usage() { sed -n '3,/^set -o/p' "$0" | sed -e '/^set -o/d' -e 's/^# \{0,1\}//'; exit "${1:-0}"; }
+
+while getopts "H:i:w:s:S:b:v:m:c:d:unr:l:f:x:Bp:t:T:ko:h" opt; do
+  case $opt in
+    H) HOST=$OPTARG ;;
+    i) VMID=$OPTARG ;;
+    w) WORK=$OPTARG ;;
+    s) DISK_STORAGE=$OPTARG ;;
+    S) ISO_STORAGE=$OPTARG ;;
+    b) BRIDGE=$OPTARG ;;
+    v) VLAN=$OPTARG ;;
+    m) MEM=$OPTARG ;;
+    c) CORES=$OPTARG ;;
+    d) DISK_GB=$OPTARG ;;
+    u) UEFI=1 ;;
+    n) NVME=1 ;;
+    r) RAID=$OPTARG ;;
+    l) LEVEL=$OPTARG ;;
+    f) ROOTFS=$OPTARG ;;
+    x) DEGRADE=$OPTARG ;;
+    B) BREAKBOOT=1 ;;
+    p) PASSWORD=$OPTARG ;;
+    t) TRANSFER_MIN=$OPTARG ;;
+    T) TOTAL_MIN=$OPTARG ;;
+    k) KEEP=1 ;;
+    o) LOG=$OPTARG ;;
+    h) usage 0 ;;
+    *) usage 1 ;;
+  esac
+done
+shift $((OPTIND - 1))
+msg() { echo "$(date +%H:%M:%S) test-install: $*"; }
+die() { msg "ERROR: $*"; exit 1; }
+[ $# -eq 1 ] || usage 1
+case $HOST in
+  qemu|proxmox) ;;
+  *) die "-H takes qemu or proxmox" ;;
+esac
+if [ -n "$RAID" ]; then
+  [[ $RAID =~ ^[0-9]+$ ]] && [ "$RAID" -ge 2 ] && [ "$RAID" -le 8 ] || die "-r takes 2 to 8 disks"
+  [ -z "$NVME" ] || die "-r works with SCSI disks only for now"
+  case $LEVEL in
+    1) ;;
+    5) [ "$RAID" -ge 3 ] || die "RAID5 needs 3 or more disks (-r 3)" ;;
+    *) die "-l takes 1 or 5" ;;
+  esac
+fi
+if [ -n "$ROOTFS" ]; then
+  case $ROOTFS in
+    ext4|xfs|btrfs|ext3|ext2) ;;
+    *) die "-f takes ext4, xfs, btrfs, ext3 or ext2" ;;
+  esac
+  [ -z "$NVME" ] || die "-f works with SCSI disks only for now"
+fi
+if [ -n "$BREAKBOOT" ]; then
+  [ -n "$RAID" ] && [ -z "$UEFI" ] || die "-B needs -r and BIOS"
+  [ -z "$DEGRADE" ] || die "-B and -x don't go together"
+fi
+if [ -n "$DEGRADE" ]; then
+  [ -n "$RAID" ] || die "-x needs -r"
+  [[ $DEGRADE =~ ^[0-9]+$ ]] && [ "$DEGRADE" -lt "$RAID" ] || die "-x takes a member disk from 0 to $((RAID - 1))"
+fi
+[[ $TOTAL_MIN =~ ^[0-9]+$ ]] && [ "$TOTAL_MIN" -gt 0 ] || die "-T takes a number of minutes"
+ISO=$1
+
+DRIVER=$(dirname "$(readlink -f "$0")")/test-install-driver.py
+[ -f "$DRIVER" ] || die "$DRIVER not found: it belongs next to this script"
+command -v python3 > /dev/null || die "python3 not found"
+
+LOADER=grub2
+[ -z "$UEFI" ] || LOADER=systemd
+NDISKS=${RAID:-1}
+
+# ================================================================ hosts
+# Each host provides:
+#   be_check            the tools are there
+#   be_iso              check/prepare ISO, set ISO_NAME
+#   be_create           create the VM with NDISKS disks (not started)
+#   be_start [SKIP]     start it, without member disk SKIP if given
+#   be_running          is it running?
+#   be_exists           does it exist?
+#   be_shutdown         shut it down (ACPI, then hard)
+#   be_destroy          remove it and its disks
+#   be_kept             how to remove it by hand
+#   SERIAL              the serial console's unix socket
+#   GUEST               command prefix that runs a command through the
+#                       guest agent and prints qm-style JSON
+#   AGENT_PING          command that succeeds when the agent answers
+
+# ---------------------------------------------------------------- proxmox
+proxmox_check() {
+  command -v qm > /dev/null || die "qm not found: run -H proxmox on a Proxmox VE node"
+}
+
+proxmox_iso() {
+  case $ISO in
+    *:iso/*)
+      VOLID=$ISO ;;
+    *)
+      [ -f "$ISO" ] || die "$ISO not found"
+      VOLID=$ISO_STORAGE:iso/$(basename "$ISO")
+      DEST=$(pvesm path "$VOLID") || die "storage $ISO_STORAGE can't hold ISO images"
+      if ! cmp -s "$ISO" "$DEST"; then
+        msg "copying $ISO to $VOLID"
+        cp "$ISO" "$DEST.tmp" && mv "$DEST.tmp" "$DEST" || die "copying the ISO"
+      fi
+      ;;
+  esac
+  pvesm path "$VOLID" > /dev/null || die "$VOLID not found"
+  ISO_NAME=$VOLID
+}
+
+proxmox_create() {
+  [ -n "$VMID" ] || VMID=$(pvesh get /cluster/nextid) || die "no free VM id"
+  qm status "$VMID" &> /dev/null && die "VM $VMID exists already"
+  SERIAL=/var/run/qemu-server/$VMID.serial0
+  GUEST="qm guest exec $VMID"
+  AGENT_PING="qm agent $VMID ping"
+
+  local firmware=(--bios seabios)
+  [ -z "$UEFI" ] ||
+    firmware=(--bios ovmf --machine q35 --efidisk0 "$DISK_STORAGE:1,efitype=4m,pre-enrolled-keys=0")
+  # The empty disk comes first in the boot order: the first boot falls
+  # through to the CD, the reboot after the installation boots the disk.
+  local disk=(--scsihw virtio-scsi-single --scsi0 "$DISK_STORAGE:$DISK_GB")
+  local boot="order=scsi0;ide2" n
+  if [ -n "$RAID" ]; then
+    # the members: scsi0 (/dev/sda) ... scsiN-1
+    # Every member goes in the boot order: SeaBIOS gives BIOS drive numbers
+    # only to the devices in it (Proxmox boots strictly), and grub needs to
+    # see enough members to read the array (two of three for RAID5)
+    boot="order=scsi0"
+    for ((n = 1; n < RAID; n++)); do
+      disk+=(--"scsi$n" "$DISK_STORAGE:$DISK_GB")
+      boot+=";scsi$n"
+    done
+    boot+=";ide2"
+  fi
+  if [ -n "$NVME" ]; then
+    # Proxmox has no NVMe disk type: the disk is allocated as a volume of
+    # the VM (removed with it) and attached through "args"
+    disk=()
+    boot="order=ide2"
+  fi
+  qm create "$VMID" --name "lunar-install-test" --ostype l26 \
+    --memory "$MEM" --cores "$CORES" "${firmware[@]}" "${disk[@]}" \
+    --ide2 "$VOLID,media=cdrom" --net0 "virtio,bridge=$BRIDGE${VLAN:+,tag=$VLAN}" \
+    --serial0 socket --agent enabled=1 --boot "$boot" \
+    --description "lunar-install regression test (scripts/test-install)" \
+    > /dev/null || die "qm create failed"
+  CREATED=1
+  if [ -n "$NVME" ]; then
+    local vol path
+    vol=$(pvesm alloc "$DISK_STORAGE" "$VMID" '' "${DISK_GB}G" 2>&1 |
+          sed -n "s/^successfully created '\(.*\)'$/\1/p")
+    [ -n "$vol" ] || die "allocating the NVMe disk on $DISK_STORAGE failed"
+    path=$(pvesm path "$vol") && [ -e "$path" ] ||
+      die "$vol has no file or block device path on this node"
+    # bootindex=1: first while empty (falls through to the CD), then the
+    # installed disk
+    qm set "$VMID" --args "-drive file=$path,if=none,id=nvme0,format=raw,cache=none -device nvme,drive=nvme0,serial=lunar-test-nvme0,bootindex=1" \
+      > /dev/null || die "attaching the NVMe disk failed"
+  fi
+}
+
+proxmox_start() {
+  if [ -n "$1" ]; then
+    local boot="order=" n
+    qm set "$VMID" --delete "scsi$1" > /dev/null || die "removing scsi$1 failed"
+    for ((n = 0; n < RAID; n++)); do
+      [ "$n" -eq "$1" ] || boot+="scsi$n;"
+    done
+    qm set "$VMID" --boot "${boot}ide2" > /dev/null || die "setting the boot order failed"
+  fi
+  qm start "$VMID" || die "qm start failed"
+}
+
+proxmox_running() { qm status "$VMID" 2> /dev/null | grep -q running; }
+# only a VM this run created, never one that was there before
+proxmox_exists() { [ -n "$CREATED" ] && qm status "$VMID" &> /dev/null; }
+proxmox_shutdown() { qm shutdown "$VMID" --timeout 120 &> /dev/null || qm stop "$VMID" &> /dev/null; }
+proxmox_destroy() {
+  qm stop "$VMID" &> /dev/null
+  qm destroy "$VMID" --purge --destroy-unreferenced-disks 1 &> /dev/null && msg "VM $VMID destroyed"
+}
+proxmox_kept() { msg "VM $VMID kept; remove it with: qm stop $VMID; qm destroy $VMID --purge --destroy-unreferenced-disks 1"; }
+
+# ---------------------------------------------------------------- qemu
+qemu_check() {
+  local t
+  for t in qemu-system-x86_64 qemu-img; do
+    command -v "$t" > /dev/null || die "$t not found"
+  done
+  [ -r /dev/kvm ] && [ -w /dev/kvm ] || die "/dev/kvm isn't usable: KVM (or nested KVM in a VM) is needed"
+  if [ -n "$UEFI" ]; then
+    local d
+    for d in /usr/share/edk2/x64/OVMF_CODE.4m.fd:/usr/share/edk2/x64/OVMF_VARS.4m.fd \
+             /usr/share/qemu/edk2-x86_64-code.fd:/usr/share/qemu/edk2-i386-vars.fd; do
+      [ -n "$OVMF_CODE" ] || [ ! -f "${d%%:*}" ] || { OVMF_CODE=${d%%:*}; OVMF_VARS=${OVMF_VARS:-${d#*:}}; }
+    done
+    [ -f "$OVMF_CODE" ] && [ -f "$OVMF_VARS" ] ||
+      die "no OVMF firmware: install edk2-ovmf, or set OVMF_CODE and OVMF_VARS"
+  fi
+}
+
+qemu_iso() {
+  [ -f "$ISO" ] || die "$ISO not found"
+  ISO=$(readlink -f "$ISO")
+  ISO_NAME=$ISO
+}
+
+qemu_create() {
+  VMID=${VMID:-$$}
+  WORK=${WORK:-${TMPDIR:-/var/tmp}/test-install-$VMID}
+  [ ! -e "$WORK" ] || die "$WORK exists already"
+  mkdir -p "$WORK" || die "can't create $WORK"
+  CREATED=1
+  SERIAL=$WORK/serial.sock
+  GUEST="python3 $DRIVER qga $WORK/qga.sock"
+  AGENT_PING="python3 $DRIVER qga $WORK/qga.sock ping"
+  local n
+  for ((n = 0; n < NDISKS; n++)); do
+    qemu-img create -q -f qcow2 "$WORK/disk$n.qcow2" "${DISK_GB}G" || die "creating disk $n failed"
+  done
+  if [ -n "$UEFI" ]; then
+    cp "$OVMF_VARS" "$WORK/vars.fd" || die "copying $OVMF_VARS"
+  fi
+}
+
+qemu_start() {
+  local skip=$1 n args
+  # -nodefaults: no floppy or other default devices (the installer would
+  # list a floppy as a disk); everything needed is added below
+  args=(-name "lunar-install-test-$VMID" -nodefaults -enable-kvm -cpu host -smp "$CORES" -m "$MEM"
+        -display none -vga std -nic none
+        -serial "unix:$SERIAL,server=on,wait=off"
+        -chardev "socket,id=qga0,path=$WORK/qga.sock,server=on,wait=off"
+        -device virtio-serial-pci -device "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0"
+        -monitor "unix:$WORK/monitor.sock,server=on,wait=off"
+        -pidfile "$WORK/qemu.pid" -daemonize)
+  if [ -n "$UEFI" ]; then
+    args+=(-machine q35
+           -drive "if=pflash,format=raw,unit=0,readonly=on,file=$OVMF_CODE"
+           -drive "if=pflash,format=raw,unit=1,file=$WORK/vars.fd")
+  else
+    args+=(-machine pc)
+  fi
+  # The disks come first in the boot order: the first boot falls through
+  # to the CD, the reboot after the installation boots the disk. With RAID
+  # every member is in it, so grub sees enough of them to read the array
+  if [ -n "$NVME" ]; then
+    args+=(-drive "file=$WORK/disk0.qcow2,if=none,id=nvme0,format=qcow2,cache=unsafe,discard=unmap"
+           -device "nvme,drive=nvme0,serial=lunar-test-nvme0,bootindex=1")
+  else
+    args+=(-device "virtio-scsi-pci,id=scsi")
+    for ((n = 0; n < NDISKS; n++)); do
+      [ "$n" != "$skip" ] || continue
+      args+=(-drive "file=$WORK/disk$n.qcow2,if=none,id=disk$n,format=qcow2,cache=unsafe,discard=unmap"
+             -device "scsi-hd,drive=disk$n,bus=scsi.0,channel=0,scsi-id=$n,lun=0,bootindex=$((n + 1))")
+    done
+  fi
+  args+=(-drive "file=$ISO,if=none,id=cd0,media=cdrom,readonly=on"
+         -device "ide-cd,drive=cd0,bus=ide.1,bootindex=$((NDISKS + 1))")
+  rm -f "$WORK/qemu.pid"
+  qemu-system-x86_64 "${args[@]}" 2> "$WORK/qemu.err" ||
+    die "qemu-system-x86_64 failed: $(cat "$WORK/qemu.err")"
+}
+
+qemu_running() { [ -f "$WORK/qemu.pid" ] && kill -0 "$(cat "$WORK/qemu.pid")" 2> /dev/null; }
+qemu_exists() { [ -n "$CREATED" ] && [ -d "$WORK" ]; }
+qemu_shutdown() {
+  qemu_running || return 0
+  python3 "$DRIVER" hmp "$WORK/monitor.sock" system_powerdown > /dev/null 2>&1
+  for _ in $(seq 120); do
+    qemu_running || return 0
+    sleep 1
+  done
+  python3 "$DRIVER" hmp "$WORK/monitor.sock" quit > /dev/null 2>&1
+  sleep 2
+  ! qemu_running || kill "$(cat "$WORK/qemu.pid")" 2> /dev/null
+}
+qemu_destroy() {
+  if qemu_running; then
+    python3 "$DRIVER" hmp "$WORK/monitor.sock" quit > /dev/null 2>&1
+    sleep 2
+    ! qemu_running || kill -9 "$(cat "$WORK/qemu.pid")" 2> /dev/null
+  fi
+  rm -rf --one-file-system "$WORK" && msg "VM $VMID destroyed"
+}
+# A failed test stops its VM (several failures in a row would otherwise
+# pile up running VMs) and keeps the files; with -k it keeps running
+qemu_kept() {
+  if qemu_running && [ -z "$KEEP" ]; then
+    python3 "$DRIVER" hmp "$WORK/monitor.sock" quit > /dev/null 2>&1
+    sleep 2
+    ! qemu_running || kill "$(cat "$WORK/qemu.pid")" 2> /dev/null
+  fi
+  if qemu_running; then
+    msg "VM $VMID kept running (pid $(cat "$WORK/qemu.pid"), files in $WORK); remove it with: kill $(cat "$WORK/qemu.pid"); rm -rf $WORK"
+  else
+    msg "VM $VMID stopped, its disks kept in $WORK; remove them with: rm -rf $WORK"
+  fi
+}
+
+be_check() { "${HOST}_check"; }
+be_iso() { "${HOST}_iso"; }
+be_create() { "${HOST}_create"; }
+be_start() { "${HOST}_start" "$@"; }
+be_running() { "${HOST}_running"; }
+be_exists() { "${HOST}_exists"; }
+be_shutdown() { "${HOST}_shutdown"; }
+be_destroy() { "${HOST}_destroy"; }
+be_kept() { "${HOST}_kept"; }
+
+# ================================================================ setup
+be_check
+be_iso
+case $ISO_NAME in
+  *i?86*) [ -z "$UEFI" ] || die "UEFI needs an x86_64 ISO: a 32-bit kernel can't boot on 64-bit UEFI" ;;
+esac
+
+DISK_DEV=/dev/sda
+[ -z "$RAID" ] || DISK_DEV=/dev/md
+[ -z "$NVME" ] || DISK_DEV=/dev/nvme0n1
+
+RESULT=1 CREATED='' PREP='' RAID_PREP='' CAPTURE='' FIX='' RAID_FIX='' WATCHDOG='' PHASE=setup
+# console_tail [N]: the end of the console (N lines of 110 characters,
+# default 8), escape codes and dialog's line drawing stripped. Full-screen
+# dialogs write few newlines, so this takes the end of the text, not lines
+console_tail() {
+  [ -s "$LOG" ] || return 0
+  tail -c 65536 "$LOG" | sed 's/\x1b\[[0-9;?]*[A-Za-z]/ /g; s/\x1b[()][0-9A-Za-z]//g' |
+    tr -d '\016\017' | tr '\r\n' '  ' | tr -s ' qx' | tail -c $((${1:-8} * 110)) |
+    fold -w 110 | sed 's/^/    /'
+}
+finish() {
+  if [ -n "$WATCHDOG" ]; then
+    pkill -P "$WATCHDOG" 2> /dev/null
+    kill "$WATCHDOG" 2> /dev/null
+  fi
+  if be_exists; then
+    if [ "$RESULT" -eq 0 ] && [ -z "$KEEP" ]; then
+      be_destroy
+    else
+      be_kept
+    fi
+  fi
+  [ -z "$PREP" ] || rm -f "$PREP"
+  [ -z "$FIX" ] || rm -f "$FIX"
+  [ -z "$CAPTURE" ] || kill "$CAPTURE" 2> /dev/null
+}
+trap finish EXIT
+
+# The time limit for the whole test: the watchdog stops the running step
+# (the driver, a wait) and the USR1 trap fails the test, naming the phase
+timed_out() {
+  msg "ERROR: timed out after $TOTAL_MIN minutes, in phase: $PHASE; the console showed:"
+  console_tail
+  exit 1
+}
+trap timed_out USR1
+( sleep $((TOTAL_MIN * 60)); kill -USR1 $$; pkill -P $$ ) &
+WATCHDOG=$!
+
+be_create
+LOG=${LOG:-$PWD/test-install-$VMID.log}
+msg "created VM $VMID on $HOST ($( [ -n "$UEFI" ] && echo UEFI || echo BIOS ), $MEM MB, $CORES cores, $( [ -n "$RAID" ] && echo "RAID$LEVEL over $RAID x ")$DISK_GB GB $( [ -n "$NVME" ] && echo NVMe || echo SCSI) disk${ROOTFS:+, / on $ROOTFS}) from $ISO_NAME"
+
+# json_out: the command output from GUEST's JSON
+json_out() { python3 -c 'import json, sys; print(json.load(sys.stdin).get("out-data", ""), end="")'; }
+# json_all: output and errors, exit status of the command
+json_all() { python3 -c 'import json, sys; d = json.load(sys.stdin); print(d.get("out-data", "") + d.get("err-data", ""), end=""); sys.exit(d.get("exitcode", 1))'; }
+
+# ---------------------------------------------------------------- RAID
+# The driver runs this when the installer is up: it partitions the RAID
+# members in the live system through the guest agent, as a user would with
+# cfdisk: GPT, a BIOS boot partition for grub2 (BIOS) or an EFI system
+# partition (UEFI; it can't be on the array), then a Linux RAID partition
+JSON_ALL="python3 -c 'import json, sys; d = json.load(sys.stdin); print(d.get(\"out-data\", \"\") + d.get(\"err-data\", \"\"), end=\"\"); sys.exit(d.get(\"exitcode\", 1))'"
+if [ -n "$RAID" ]; then
+  FIRST_PART=",1MiB,21686148-6449-6E6F-744E-656564454649"
+  [ -z "$UEFI" ] || FIRST_PART=",512MiB,C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
+  # -B: an empty 1 MiB partition of no special type, so the RAID partition
+  # keeps its number and grub2 has nowhere to embed its core image
+  [ -z "$BREAKBOOT" ] || FIRST_PART=",1MiB,0FC63DAF-8483-4772-8E79-3D69D8477DE4"
+  MEMBERS=''
+  for ((n = 0; n < RAID; n++)); do
+    MEMBERS+=" /dev/sd$(printf "\\$(printf %o $((97 + n)))")"
+  done
+  PREP=$(mktemp "${TMPDIR:-/tmp}/test-install-prep-XXXXXX.sh")
+  cat > "$PREP" << PREPEOF
+for _ in \$(seq 60); do $AGENT_PING > /dev/null 2>&1 && break; sleep 2; done
+$GUEST --timeout 120 -- sh -ec '
+for d in$MEMBERS; do
+  wipefs -qa \$d
+  printf "label: gpt\\n$FIRST_PART\\n,,A19D880F-05FC-4D3B-A006-743F0F84911E\\n" | sfdisk -q \$d
+done
+udevadm settle
+lsblk -rno NAME$MEMBERS | xargs' |
+  $JSON_ALL
+PREPEOF
+  RAID_PREP="bash $PREP"
+  if [ -n "$BREAKBOOT" ]; then
+    # -B: what the user does in the shell, make partition 1 BIOS boot
+    FIX=$(mktemp "${TMPDIR:-/tmp}/test-install-fix-XXXXXX.sh")
+    cat > "$FIX" << FIXEOF
+$GUEST --timeout 120 -- sh -ec '
+for d in$MEMBERS; do
+  sfdisk -q --part-type \$d 1 21686148-6449-6E6F-744E-656564454649
+  udevadm trigger --action=change \${d}1
+done
+udevadm settle
+lsblk -rno NAME,PARTTYPENAME$MEMBERS | grep 1 | xargs' |
+  $JSON_ALL
+FIXEOF
+    RAID_FIX="bash $FIX"
+  fi
+elif [ -n "$ROOTFS" ]; then
+  # -f: a BIOS boot partition or an EFI system partition, then /
+  FIRST_PART=",1MiB,21686148-6449-6E6F-744E-656564454649"
+  [ -z "$UEFI" ] || FIRST_PART=",512MiB,C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
+  PREP=$(mktemp "${TMPDIR:-/tmp}/test-install-prep-XXXXXX.sh")
+  cat > "$PREP" << PREPEOF
+for _ in \$(seq 60); do $AGENT_PING > /dev/null 2>&1 && break; sleep 2; done
+$GUEST --timeout 120 -- sh -ec '
+wipefs -qa /dev/sda
+printf "label: gpt\\n$FIRST_PART\\n,,0FC63DAF-8483-4772-8E79-3D69D8477DE4\\n" | sfdisk -q /dev/sda
+udevadm settle
+lsblk -rno NAME /dev/sda | xargs' |
+  $JSON_ALL
+PREPEOF
+  RAID_PREP="bash $PREP"
+fi
+
+# ---------------------------------------------------------------- driver
+drive() {
+  PASSWORD=$PASSWORD LOADER=$LOADER TRANSFER_MIN=$TRANSFER_MIN RAID=$RAID RAID_LEVEL=$LEVEL ROOTFS=$ROOTFS RAID_PREP=$RAID_PREP BREAKBOOT=$BREAKBOOT RAID_FIX=$RAID_FIX \
+    python3 -u "$DRIVER" drive "$SERIAL" "$LOG" "$1"
+}
+
+: > "$LOG"
+msg "serial log: $LOG"
+
+# ---------------------------------------------------------------- install
+PHASE="live boot and installation"
+be_start
+drive install || die "installation failed (see $LOG)"
+[ -z "$BREAKBOOT" ] ||
+  msg "boot loader failure: reported, leaving warned, retry after fixing the disks worked"
+
+# ---------------------------------------------------------------- check
+# The installer reboots into the installed system. With grub2 (BIOS) the
+# installer has put the console on serial, so root logs in there. The
+# checks run through the guest agent, which works with either firmware.
+if [ "$LOADER" = "grub2" ]; then
+  PHASE="root login on the serial console of the installed system"
+  drive login || die "no root login on the serial console of the installed system (see $LOG)"
+  msg "root login on the serial console: ok"
+fi
+
+# The live ISO runs the guest agent too, and it can still answer while the
+# installer reboots: wait for an agent in a system that wasn't booted live
+guest_cmdline() {
+  $GUEST --timeout 30 -- cat /proc/cmdline 2> /dev/null | json_out 2> /dev/null
+}
+# wait_installed SECONDS - wait up to SECONDS for the agent in a system
+# that wasn't booted live; reports once a minute with the console's last
+# line (the console is recorded while it waits). A deadline, not a number
+# of tries: an attempt takes as long as the host's agent call
+wait_installed() {
+  local start now report
+  start=$(date +%s) report=$(($(date +%s) + 60))
+  while :; do
+    CMDLINE=$(guest_cmdline)
+    case " $CMDLINE " in
+      "  ") ;;                                  # no agent (yet)
+      *" rd.live"*|*"root=live:"*) ;;           # still the live ISO
+      *) return 0 ;;
+    esac
+    now=$(date +%s)
+    [ $((now - start)) -lt "$1" ] || return 1
+    if [ "$now" -ge "$report" ]; then
+      msg "still waiting for the installed system ($((now - start)) s); console: $(console_tail 1 | sed 's/^ *//' | cut -c1-120)"
+      report=$((now + 60))
+    fi
+    sleep 5
+  done
+}
+# record_console / stop_console: the console into the serial log while no
+# driver phase reads it
+record_console() { drive capture > /dev/null 2>&1 & CAPTURE=$!; }
+stop_console() { [ -z "$CAPTURE" ] || kill "$CAPTURE" 2> /dev/null; CAPTURE=''; }
+
+PHASE="waiting for the guest agent in the installed system"
+msg "waiting for the guest agent in the installed system"
+record_console
+wait_installed 600 || {
+  stop_console
+  msg "no guest agent in an installed system after 10 minutes (last command line: ${CMDLINE:-none}); the console showed:"
+  console_tail
+  exit 1
+}
+stop_console
+PHASE="checks through the guest agent"
+
+CHECKS='echo "state: $(systemctl is-system-running --wait)"
+echo "kernel: $(uname -rm)"
+echo "cmdline: $(cat /proc/cmdline)"
+echo "root: $(findmnt -no SOURCE,FSTYPE /)"
+echo "boot: $(findmnt -no SOURCE,FSTYPE /boot)"
+echo "swap: $(swapon --noheadings --show=NAME | xargs)"
+echo "/bin: $(readlink /bin)"
+echo "packages: $(wc -l < /var/state/lunar/packages)"
+echo "failed units: $(systemctl --failed --no-legend --plain | cut -d" " -f1 | xargs)"
+[ ! -e /proc/mdstat ] || echo "mdstat: $(grep "^md" /proc/mdstat | xargs)"'
+OUT=$($GUEST --timeout 300 -- bash -c "$CHECKS" | json_out) ||
+  die "running the checks through the guest agent failed"
+echo "$OUT" | sed 's/^/  /'
+if [ -n "$RAID" ]; then
+  msg "mdadm --detail /dev/md0:"
+  $GUEST --timeout 60 -- mdadm --detail /dev/md0 | json_all | sed 's/^/    /'
+fi
+STATE=$(echo "$OUT" | sed -n 's/^state: //p')
+ROOTDEV=$(echo "$OUT" | sed -n 's/^root: \([^ ]*\).*/\1/p')
+ROOTFSTYPE=$(echo "$OUT" | sed -n 's/^root: [^ ]* *//p')
+SWAP=$(echo "$OUT" | sed -n 's/^swap: //p')
+CMDLINE=$(echo "$OUT" | sed -n 's/^cmdline: //p')
+
+be_shutdown
+
+# The installed system, not the ISO again: root on the disk the installer
+# partitioned (the first SCSI disk is /dev/sda, the NVMe disk
+# /dev/nvme0n1), and not a live boot
+PROBLEMS=()
+case $ROOTDEV in
+  "$DISK_DEV"[0-9]*|"$DISK_DEV"p[0-9]*) ;;
+  *) PROBLEMS+=("root is on \"$ROOTDEV\", not on the installed disk $DISK_DEV") ;;
+esac
+if [ -n "$RAID" ]; then
+  MDSTAT=$(echo "$OUT" | sed -n 's/^mdstat: //p')
+  # e.g. "md0 : active raid1 sdb2[1] sda2[0]"
+  [[ $MDSTAT == *"active raid$LEVEL"* ]] || PROBLEMS+=("md0 isn't an active raid$LEVEL: ${MDSTAT:-no arrays}")
+  [ "$(grep -o 'sd[a-z]2\[' <<< "$MDSTAT" | wc -l)" -eq "$RAID" ] ||
+    PROBLEMS+=("md0 doesn't have all $RAID members: $MDSTAT")
+fi
+# express partitioning makes a swap partition, the other ways a swap file
+[ -n "$SWAP" ] || PROBLEMS+=("no active swap")
+[ "$ROOTFSTYPE" = "${ROOTFS:-ext4}" ] ||
+  PROBLEMS+=("/ is \"$ROOTFSTYPE\", not ${ROOTFS:-ext4}")
+case " $CMDLINE " in
+  *" rd.live"*|*"root=live:"*) PROBLEMS+=("the kernel command line is a live boot: $CMDLINE") ;;
+esac
+[ "$STATE" = "running" ] || PROBLEMS+=("systemd is \"$STATE\", not \"running\"")
+
+if [ ${#PROBLEMS[@]} -eq 0 ]; then
+  RESULT=0
+  msg "PASS: the installed system boots from the disk and systemd is running"
+else
+  for p in "${PROBLEMS[@]}"; do msg "FAIL: $p"; done
+fi
+
+# ---------------------------------------------------------------- degraded
+if [ -n "$DEGRADE" ] && [ "$RESULT" -eq 0 ]; then
+  RESULT=1
+  GONE=/dev/sd$(printf "\\$(printf %o $((97 + DEGRADE)))")
+  msg "degraded boot: removing member disk $DEGRADE ($GONE) and booting again"
+  PHASE="degraded boot without $GONE"
+  # record the console of this boot into the serial log
+  echo "=== degraded boot without $GONE ===" >> "$LOG"
+  record_console                      # connects once the VM is up
+  START=$(date +%s)
+  be_start "$DEGRADE"
+  # a degraded boot waits about 2 minutes for the missing member
+  if ! wait_installed 360; then
+    stop_console
+    msg "FAIL: no installed system came up within 6 minutes without $GONE; the console showed:"
+    console_tail
+    exit 1
+  fi
+  msg "booted without $GONE after $(($(date +%s) - START)) s (VM start to guest agent)"
+  DCHECKS='echo "state: $(systemctl is-system-running --wait)"
+echo "root: $(findmnt -no SOURCE,FSTYPE /)"
+echo "failed units: $(systemctl --failed --no-legend --plain | cut -d" " -f1 | xargs)"
+echo "mdstat: $(grep -A1 "^md0" /proc/mdstat | xargs)"'
+  DOUT=$($GUEST --timeout 300 -- bash -c "$DCHECKS" | json_out) ||
+    die "running the checks through the guest agent failed"
+  stop_console
+  echo "$DOUT" | sed 's/^/  /'
+  msg "mdadm --detail /dev/md0 (degraded):"
+  $GUEST --timeout 60 -- mdadm --detail /dev/md0 | json_all | sed 's/^/    /'
+  be_shutdown
+
+  PROBLEMS=()
+  DROOT=$(echo "$DOUT" | sed -n 's/^root: \([^ ]*\).*/\1/p')
+  DMD=$(echo "$DOUT" | sed -n 's/^mdstat: //p')
+  [[ $DROOT == /dev/md* ]] || PROBLEMS+=("root is on \"$DROOT\", not on md0")
+  [[ $DMD == *"active raid$LEVEL"* ]] || PROBLEMS+=("md0 isn't an active raid$LEVEL: ${DMD:-no arrays}")
+  # e.g. "[2/1] [U_]": RAID devices / working ones
+  [[ $DMD == *"[$RAID/$((RAID - 1))]"* ]] ||
+    PROBLEMS+=("md0 isn't running on $((RAID - 1)) of $RAID members: $DMD")
+  if [ ${#PROBLEMS[@]} -eq 0 ]; then
+    RESULT=0
+    msg "PASS: the system boots without $GONE, md0 runs degraded on $((RAID - 1)) of $RAID members (systemd: $(echo "$DOUT" | sed -n 's/^state: //p'))"
+  else
+    for p in "${PROBLEMS[@]}"; do msg "FAIL (degraded): $p"; done
+  fi
+fi
+exit $RESULT
