@@ -89,6 +89,11 @@ list_block_devices()
       list_block_device_partitions $DEVICE
     fi
   done
+  # running md arrays, as the RAID step registers them; lsblk lists an
+  # array once below each member
+  $_lsblk NAME,TYPE | grep -E " (raid[0-9]+|linear)$" | cut -d' ' -f1 | sort -u | while read DEVICE; do
+    echo "$DEVICE:other"
+  done
 }
 
 list_block_device_partitions()

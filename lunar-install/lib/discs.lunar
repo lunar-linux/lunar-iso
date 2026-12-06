@@ -100,22 +100,15 @@ raid_setup()
                 SPARE=$(echo "$SPARE,$NEW" | sed -e 's/^,//')
               fi
               block_devices use $NEW
-              if [ "$(fdisk -l ${NEW/[0-9]*/} | sed 's/\*/ /' | grep "^$NEW" | awk '{print $5}')" != "fd" ]; then
-                msgbox "The partition type of this device is not 0xFD (Linux RAID Autodetect). You should correct this in the partition table with a partitioning tool, otherwise linux will not automatically enable this RAID array at boot."
-              fi
             fi
           elif [ "$RRCHOICE" == "start" ] ; then
             # Ask for metadata version
-            METADATA=$($DIALOG --title " Choose metadata version " --menu "" 0 0 0 \
-                       "0.90" "Use with LILO bootloader" \
-                       "1.0" "Use with SYSLINUX bootloader" \
-                       "1.2" "Use with GRUB bootloader")
-            # udev might fail to create these devices
-            if [ ! -b /dev/md/${ARRAYNAME/md/} ]; then
-              mkdir -p /dev/md
-              mknod -m 660 /dev/md/${ARRAYNAME/md/} b 9 ${ARRAYNAME/md/}
-              chgrp disc /dev/md/${ARRAYNAME/md/}
-              ln -s md/${ARRAYNAME/md/} /dev/$ARRAYNAME
+            METADATA=$($DIALOG --title " Choose metadata version " --default-item "1.2" --menu "" 0 0 0 \
+                       "1.2" "Default: superblock at the start (grub2 reads it)" \
+                       "1.0" "Superblock at the end: firmware or a boot loader sees a plain filesystem" \
+                       "0.90" "Old format, for LILO")
+            if [ -z "$METADATA" ]; then
+              continue
             fi
             # mdadm doesn't load the md driver itself
             modprobe md_mod
@@ -123,14 +116,14 @@ raid_setup()
             DISCS_A=( $(for DISC in $(echo $DISCS | sed 's/,/\t/g') ; do echo $DISC ; done) )
             SPARE_A=( $(for DISC in $(echo $SPARE | sed 's/,/\t/g') ; do echo $DISC ; done) )
             # note we do not force creation here
-            mdadm --create --metadata=$METADATA --level $LEVEL -n ${#DISCS_A[@]} -x ${#SPARE_A[@]} /dev/$ARRAYNAME ${DISCS_A[@]} ${SPARE_A[@]}
+            mdadm --create --run --bitmap=internal --metadata=$METADATA --level $LEVEL -n ${#DISCS_A[@]} -x ${#SPARE_A[@]} /dev/$ARRAYNAME ${DISCS_A[@]} ${SPARE_A[@]}
             sleep 2
             if ! grep -qw "^$ARRAYNAME" /proc/mdstat ; then
               sleep 5
               msgbox "Initialization and starting of the RAID array failed. You should inspect the output for errors and try manually to start the array before using it."
             else
               msgbox "Initialization of $ARRAYNAME succeeded. You can now use this device as a normal, unformatted partition."
-              block_devices free $ARRAYNAME
+              block_devices free /dev/$ARRAYNAME
               break
             fi
           else

@@ -138,7 +138,7 @@ transfer()
         done
         if [ -n "$MD_TARGET" ] && [ -e /proc/mdstat ]; then
           if grep -Eq '^md[0-9]+' /proc/mdstat; then
-            mdadm --examine --scan > $TARGET/etc/mdadm.conf
+            mdadm --detail --scan > $TARGET/etc/mdadm.conf
             cat <<EOF> $TARGET/etc/dracut.conf.d/02-raid.conf
 # Enable software raid automatically using dracut.
 # --  AUTO-GENERATED FILE DO NOT MODIFY --
