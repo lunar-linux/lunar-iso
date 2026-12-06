@@ -61,6 +61,8 @@ select_bootloader() {
 }
 
 install_bootloader() {
+  local FAILED=
+
   if [[ ! -v BOOTLOADER ]]
   then
     select_bootloader
@@ -69,7 +71,7 @@ install_bootloader() {
   case ${BOOTLOADER:-none} in
     systemd)
       chroot_run lsh update_plugin $BOOTLOADER "install"
-      chroot_run bootctl install
+      chroot_run bootctl install || FAILED=1
       ;;
     lilo)
       transfer_package $BOOTLOADER
@@ -78,7 +80,7 @@ install_bootloader() {
     grub2)
       transfer_package $BOOTLOADER
       chroot_run lsh update_plugin $BOOTLOADER "install"
-      install_grub2
+      install_grub2 || FAILED=1
       ;;
     grub)
       transfer_package $BOOTLOADER
@@ -91,6 +93,18 @@ install_bootloader() {
   esac
 
   K_OK=
+  if [ -n "$FAILED" ]; then
+    # the system is installed but won't boot: say so, and leave a way out
+    BOOTLOADER_FAILED=1
+    L_OK=\\Z1
+    msgbox "The $BOOTLOADER boot loader could not be installed (see the messages above), so the new system will not boot yet.
+
+To fix it by hand, open a shell from \"Settings\" (the second button of the main menu) and choose \"Temporarily run a shell\". The new system is mounted at $TARGET (chroot $TARGET).
+
+To try again, go back (B) to the boot loader step (L) and pick another device."
+  else
+    BOOTLOADER_FAILED=
+  fi
   return
 }
 

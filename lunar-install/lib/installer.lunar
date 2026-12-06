@@ -194,7 +194,13 @@ you've rebooted into your new system."
     P)  partition_discs        ;;
     W)  raid_setup             ;;
     M)  select_partitions      ;;
-    L)  select_bootloader      ;;
+    L)  if [ -n "$BOOTLOADER_FAILED" ]; then
+          # the system is installed, only the boot loader is missing:
+          # pick it again and install just that
+          select_bootloader && T_OK=\\Z2 && install_bootloader
+        else
+          select_bootloader
+        fi ;;
     S)  select_swap_file       ;;
     T)  transfer               ;;
 

@@ -68,6 +68,10 @@ toggle()
 
 goodbye()
 {
+  if [ -n "$BOOTLOADER_FAILED" ] &&
+      ! confirm "No boot loader is installed: the new system will not boot. Leave the installer anyway?" "--defaultno"; then
+    return
+  fi
   PROMPT="Reboot now?"
   if confirm "$PROMPT" "--defaultno"; then
     kill `jobs -p` &> /dev/null
