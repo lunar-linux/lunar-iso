@@ -28,6 +28,9 @@
 #   -d GB       disk size (default: 16)
 #   -u          boot with UEFI (OVMF, q35) and install systemd-boot;
 #               x86_64 ISOs only. Default: BIOS (SeaBIOS) and grub2
+#   -n          install to an NVMe disk (QEMU nvme device, added through
+#               the VM's "args"; STORAGE must give a file or block device
+#               path) instead of a virtio SCSI disk
 #   -p PASS     root password to set (default: lunar-test)
 #   -t MIN      timeout for the package transfer (default: 60)
 #   -k          keep the VM, also when the test passes
@@ -38,16 +41,17 @@
 # system state, the mounts, swap, merged /usr and failed units.
 #
 # Exit status: 0 when the installed system boots from the disk (root on
-# /dev/sda, no live boot options) and systemd reports "running"; 1 otherwise.
+# /dev/sda, or /dev/nvme0n1 with -n; no live boot options) and systemd
+# reports "running"; 1 otherwise.
 #
 set -o pipefail
 
 VMID='' DISK_STORAGE=local-lvm ISO_STORAGE=local BRIDGE=vmbr0 VLAN=210 MEM=2048 CORES=2
-DISK_GB=16 UEFI='' PASSWORD=lunar-test TRANSFER_MIN=60 KEEP='' LOG=''
+DISK_GB=16 UEFI='' NVME='' PASSWORD=lunar-test TRANSFER_MIN=60 KEEP='' LOG=''
 
 usage() { sed -n '3,/^set -o/p' "$0" | sed -e '/^set -o/d' -e 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
-while getopts "i:s:S:b:v:m:c:d:up:t:ko:h" opt; do
+while getopts "i:s:S:b:v:m:c:d:unp:t:ko:h" opt; do
   case $opt in
     i) VMID=$OPTARG ;;
     s) DISK_STORAGE=$OPTARG ;;
@@ -58,6 +62,7 @@ while getopts "i:s:S:b:v:m:c:d:up:t:ko:h" opt; do
     c) CORES=$OPTARG ;;
     d) DISK_GB=$OPTARG ;;
     u) UEFI=1 ;;
+    n) NVME=1 ;;
     p) PASSWORD=$OPTARG ;;
     t) TRANSFER_MIN=$OPTARG ;;
     k) KEEP=1 ;;
@@ -107,14 +112,24 @@ if [ -n "$UEFI" ]; then
   LOADER=systemd
 fi
 
-msg "creating VM $VMID ($( [ -n "$UEFI" ] && echo UEFI || echo BIOS ), $MEM MB, $CORES cores, $DISK_GB GB) from $VOLID"
 # The empty disk comes first in the boot order: the first boot falls
 # through to the CD, the reboot after the installation boots the disk.
+DISK=(--scsihw virtio-scsi-single --scsi0 "$DISK_STORAGE:$DISK_GB")
+BOOT="order=scsi0;ide2"
+DISK_DEV=/dev/sda
+if [ -n "$NVME" ]; then
+  # Proxmox has no NVMe disk type: the disk is allocated as a volume of
+  # the VM (removed with it) and attached through "args"
+  DISK=()
+  BOOT="order=ide2"
+  DISK_DEV=/dev/nvme0n1
+fi
+
+msg "creating VM $VMID ($( [ -n "$UEFI" ] && echo UEFI || echo BIOS ), $MEM MB, $CORES cores, $DISK_GB GB $( [ -n "$NVME" ] && echo NVMe || echo SCSI) disk) from $VOLID"
 qm create "$VMID" --name "lunar-install-test" --ostype l26 \
-  --memory "$MEM" --cores "$CORES" "${FIRMWARE[@]}" \
-  --scsihw virtio-scsi-single --scsi0 "$DISK_STORAGE:$DISK_GB" \
+  --memory "$MEM" --cores "$CORES" "${FIRMWARE[@]}" "${DISK[@]}" \
   --ide2 "$VOLID,media=cdrom" --net0 "virtio,bridge=$BRIDGE${VLAN:+,tag=$VLAN}" \
-  --serial0 socket --agent enabled=1 --boot "order=scsi0;ide2" \
+  --serial0 socket --agent enabled=1 --boot "$BOOT" \
   --description "lunar-install regression test (scripts/test-install-proxmox)" \
   > /dev/null || die "qm create failed"
 
@@ -123,14 +138,26 @@ finish() {
   if qm status "$VMID" &> /dev/null; then
     if [ "$RESULT" -eq 0 ] && [ -z "$KEEP" ]; then
       qm stop "$VMID" &> /dev/null
-      qm destroy "$VMID" --purge &> /dev/null && msg "VM $VMID destroyed"
+      qm destroy "$VMID" --purge --destroy-unreferenced-disks 1 &> /dev/null && msg "VM $VMID destroyed"
     else
-      msg "VM $VMID kept; remove it with: qm stop $VMID; qm destroy $VMID --purge"
+      msg "VM $VMID kept; remove it with: qm stop $VMID; qm destroy $VMID --purge --destroy-unreferenced-disks 1"
     fi
   fi
   [ -z "$DRIVER" ] || rm -f "$DRIVER"
 }
 trap finish EXIT
+
+if [ -n "$NVME" ]; then
+  NVME_VOL=$(pvesm alloc "$DISK_STORAGE" "$VMID" '' "${DISK_GB}G" 2>&1 |
+             sed -n "s/^successfully created '\(.*\)'$/\1/p")
+  [ -n "$NVME_VOL" ] || die "allocating the NVMe disk on $DISK_STORAGE failed"
+  NVME_PATH=$(pvesm path "$NVME_VOL") && [ -e "$NVME_PATH" ] ||
+    die "$NVME_VOL has no file or block device path on this node"
+  # bootindex=1: first while empty (falls through to the CD), then the
+  # installed disk
+  qm set "$VMID" --args "-drive file=$NVME_PATH,if=none,id=nvme0,format=raw,cache=none -device nvme,drive=nvme0,serial=lunar-test-nvme0,bootindex=1" \
+    > /dev/null || die "attaching the NVMe disk failed"
+fi
 
 # ---------------------------------------------------------------- driver
 # Drives dialog over the serial socket: waits for text on the screen (with
@@ -328,11 +355,12 @@ CMDLINE=$(echo "$OUT" | sed -n 's/^cmdline: //p')
 qm shutdown "$VMID" --timeout 120 &> /dev/null || qm stop "$VMID" &> /dev/null
 
 # The installed system, not the ISO again: root on the disk the installer
-# partitioned (scsi0 is /dev/sda), and not a live boot
+# partitioned (scsi0 is /dev/sda, the NVMe disk /dev/nvme0n1), and not a
+# live boot
 PROBLEMS=()
 case $ROOTDEV in
-  /dev/sda[0-9]*) ;;
-  *) PROBLEMS+=("root is on \"$ROOTDEV\", not on the installed disk /dev/sda") ;;
+  "$DISK_DEV"[0-9]*|"$DISK_DEV"p[0-9]*) ;;
+  *) PROBLEMS+=("root is on \"$ROOTDEV\", not on the installed disk $DISK_DEV") ;;
 esac
 case " $CMDLINE " in
   *" rd.live"*|*"root=live:"*) PROBLEMS+=("the kernel command line is a live boot: $CMDLINE") ;;
