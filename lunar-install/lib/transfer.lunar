@@ -142,7 +142,7 @@ transfer()
             cat <<EOF> $TARGET/etc/dracut.conf.d/02-raid.conf
 # Enable software raid automatically using dracut.
 # --  AUTO-GENERATED FILE DO NOT MODIFY --
-kernel_cmdline+=" rd.auto=1"
+kernel_cmdline+=" rd.auto=1 "
 mdadmconf="yes"
 # mdadm doesn't load the md driver itself: without it udev can't assemble
 # the arrays and the initramfs waits for the root device forever

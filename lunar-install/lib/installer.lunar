@@ -197,7 +197,11 @@ you've rebooted into your new system."
     L)  if [ -n "$BOOTLOADER_FAILED" ]; then
           # the system is installed, only the boot loader is missing:
           # pick it again and install just that
-          select_bootloader && T_OK=\\Z2 && install_bootloader
+          select_bootloader && T_OK=\\Z2 && install_bootloader &&
+          if [ -z "$BOOTLOADER_FAILED" ] && [ "$BOOTLOADER" = grub2 ]; then
+            # the kernel step couldn't write grub.cfg without grub installed
+            chroot_run grub-mkconfig -o /boot/grub/grub.cfg
+          fi
         else
           select_bootloader
         fi ;;
