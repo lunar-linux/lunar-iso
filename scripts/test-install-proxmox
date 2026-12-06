@@ -78,6 +78,8 @@ while getopts "i:s:S:b:v:m:c:d:unr:p:t:ko:h" opt; do
   esac
 done
 shift $((OPTIND - 1))
+msg() { echo "test-install: $*"; }
+die() { msg "ERROR: $*"; exit 1; }
 [ $# -eq 1 ] || usage 1
 if [ -n "$RAID" ]; then
   [[ $RAID =~ ^[0-9]+$ ]] && [ "$RAID" -ge 2 ] && [ "$RAID" -le 8 ] || die "-r takes 2 to 8 disks"
@@ -85,8 +87,6 @@ if [ -n "$RAID" ]; then
 fi
 ISO=$1
 
-msg() { echo "test-install: $*"; }
-die() { msg "ERROR: $*"; exit 1; }
 
 command -v qm > /dev/null || die "qm not found: run this on a Proxmox VE node"
 command -v python3 > /dev/null || die "python3 not found"
