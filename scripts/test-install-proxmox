@@ -193,7 +193,7 @@ for _ in \$(seq 60); do qm agent $VMID ping > /dev/null 2>&1 && break; sleep 2; 
 qm guest exec $VMID --timeout 120 -- sh -ec '
 for d in$MEMBERS; do
   wipefs -qa \$d
-  printf "label: gpt\\n,1MiB,21686148-6453-6F6E-6744-6966696C6566\\n,,A19D880F-05FC-4D3B-A006-743F0F84911E\\n" | sfdisk -q \$d
+  printf "label: gpt\\n,1MiB,21686148-6449-6E6F-744E-656564454649\\n,,A19D880F-05FC-4D3B-A006-743F0F84911E\\n" | sfdisk -q \$d
 done
 udevadm settle
 lsblk -rno NAME$MEMBERS | xargs' |
