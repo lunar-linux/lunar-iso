@@ -42,9 +42,9 @@ select_bootloader() {
 
     case $BOOTLOADER in
         grub2) 
-          DISC=$(part_disk $ROOT)
+          DISC=$(boot_disks $ROOT)
           MBR=$($DIALOG --title "grub2 MBR install" --menu "" 0 0 0 \
-            "$DISC" "Install grub2 MBR on this device" \
+            "$DISC" "Install grub2 MBR on this device$([[ $DISC == *,* ]] && echo " (each RAID member disk)")" \
             "C"     "Change grub2 MBR install device")
           if [ "$MBR" = "C" ]; then
             MBR=$(inputbox "Please enter a device where to install the grub2 MBR" "")

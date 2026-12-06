@@ -117,6 +117,8 @@ raid_setup()
               chgrp disc /dev/md/${ARRAYNAME/md/}
               ln -s md/${ARRAYNAME/md/} /dev/$ARRAYNAME
             fi
+            # mdadm doesn't load the md driver itself
+            modprobe md_mod
             # create and start the array here in a single step
             DISCS_A=( $(for DISC in $(echo $DISCS | sed 's/,/\t/g') ; do echo $DISC ; done) )
             SPARE_A=( $(for DISC in $(echo $SPARE | sed 's/,/\t/g') ; do echo $DISC ; done) )
