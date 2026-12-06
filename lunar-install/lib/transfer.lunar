@@ -160,10 +160,17 @@ If you install now, the new system will not boot. Go back to step M (filesystems
         if [ -n "$MD_TARGET" ] && [ -e /proc/mdstat ]; then
           if grep -Eq '^md[0-9]+' /proc/mdstat; then
             mdadm --detail --scan > $TARGET/etc/mdadm.conf
+            # rd.md.uuid for each array: the initramfs then waits for them
+            # and, when a member is missing, starts them degraded once the
+            # wait times out. dracut adds these itself (hostonly_cmdline),
+            # but not when it runs in a chroot, as here; without them a
+            # degraded root array is never started (root=/dev/md0 from
+            # grub exists while the array is still inactive)
+            MD_UUIDS=$(sed -n 's/.* UUID=\([0-9a-f:]*\).*/rd.md.uuid=\1/p' $TARGET/etc/mdadm.conf | xargs)
             cat <<EOF> $TARGET/etc/dracut.conf.d/02-raid.conf
 # Enable software raid automatically using dracut.
 # --  AUTO-GENERATED FILE DO NOT MODIFY --
-kernel_cmdline+=" rd.auto=1 "
+kernel_cmdline+=" rd.auto=1 $MD_UUIDS "
 mdadmconf="yes"
 # mdadm doesn't load the md driver itself: without it udev can't assemble
 # the arrays and the initramfs waits for the root device forever
