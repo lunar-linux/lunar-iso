@@ -31,11 +31,14 @@
 #   -n          install to an NVMe disk (QEMU nvme device, added through
 #               the VM's "args"; STORAGE must give a file or block device
 #               path) instead of a virtio SCSI disk
-#   -r N        install / on a RAID1 array over N disks (N >= 2): the disks
-#               are partitioned through the guest agent in the live system
-#               (GPT, BIOS boot partition + Linux RAID partition), then the
-#               installer's RAID step (W) creates md0 and / goes on it.
-#               BIOS/grub2 and SCSI disks only for now
+#   -r N        install / on a RAID array over N disks (N >= 2): the disks
+#               are partitioned through the guest agent in the live system,
+#               then the installer's RAID step (W) creates md0 and / goes on
+#               it. Each disk gets a GPT with a BIOS boot partition (BIOS,
+#               grub2 goes on every member disk) or a 512 MiB EFI system
+#               partition (UEFI, -u: the first disk's is /boot for
+#               systemd-boot), then a Linux RAID partition. SCSI disks only
+#   -l LEVEL    RAID level for -r: 1 (default) or 5 (needs 3 or more disks)
 #   -p PASS     root password to set (default: lunar-test)
 #   -t MIN      timeout for the package transfer (default: 60)
 #   -k          keep the VM, also when the test passes
@@ -52,11 +55,11 @@
 set -o pipefail
 
 VMID='' DISK_STORAGE=local-lvm ISO_STORAGE=local BRIDGE=vmbr0 VLAN=210 MEM=2048 CORES=2
-DISK_GB=16 UEFI='' NVME='' RAID='' PASSWORD=lunar-test TRANSFER_MIN=60 KEEP='' LOG=''
+DISK_GB=16 UEFI='' NVME='' RAID='' LEVEL=1 PASSWORD=lunar-test TRANSFER_MIN=60 KEEP='' LOG=''
 
 usage() { sed -n '3,/^set -o/p' "$0" | sed -e '/^set -o/d' -e 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
-while getopts "i:s:S:b:v:m:c:d:unr:p:t:ko:h" opt; do
+while getopts "i:s:S:b:v:m:c:d:unr:l:p:t:ko:h" opt; do
   case $opt in
     i) VMID=$OPTARG ;;
     s) DISK_STORAGE=$OPTARG ;;
@@ -69,6 +72,7 @@ while getopts "i:s:S:b:v:m:c:d:unr:p:t:ko:h" opt; do
     u) UEFI=1 ;;
     n) NVME=1 ;;
     r) RAID=$OPTARG ;;
+    l) LEVEL=$OPTARG ;;
     p) PASSWORD=$OPTARG ;;
     t) TRANSFER_MIN=$OPTARG ;;
     k) KEEP=1 ;;
@@ -83,7 +87,12 @@ die() { msg "ERROR: $*"; exit 1; }
 [ $# -eq 1 ] || usage 1
 if [ -n "$RAID" ]; then
   [[ $RAID =~ ^[0-9]+$ ]] && [ "$RAID" -ge 2 ] && [ "$RAID" -le 8 ] || die "-r takes 2 to 8 disks"
-  [ -z "$UEFI$NVME" ] || die "-r works with BIOS and SCSI disks only for now"
+  [ -z "$NVME" ] || die "-r works with SCSI disks only for now"
+  case $LEVEL in
+    1) ;;
+    5) [ "$RAID" -ge 3 ] || die "RAID5 needs 3 or more disks (-r 3)" ;;
+    *) die "-l takes 1 or 5" ;;
+  esac
 fi
 ISO=$1
 
@@ -129,9 +138,15 @@ BOOT="order=scsi0;ide2"
 DISK_DEV=/dev/sda
 if [ -n "$RAID" ]; then
   # the members: scsi0 (/dev/sda) ... scsiN-1
+  # Every member goes in the boot order: SeaBIOS gives BIOS drive numbers
+  # only to the devices in it (Proxmox boots strictly), and grub needs to
+  # see enough members to read the array (two of three for RAID5)
+  BOOT="order=scsi0"
   for ((n = 1; n < RAID; n++)); do
     DISK+=(--"scsi$n" "$DISK_STORAGE:$DISK_GB")
+    BOOT+=";scsi$n"
   done
+  BOOT+=";ide2"
   DISK_DEV=/dev/md
 fi
 if [ -n "$NVME" ]; then
@@ -142,7 +157,7 @@ if [ -n "$NVME" ]; then
   DISK_DEV=/dev/nvme0n1
 fi
 
-msg "creating VM $VMID ($( [ -n "$UEFI" ] && echo UEFI || echo BIOS ), $MEM MB, $CORES cores, $( [ -n "$RAID" ] && echo "RAID1 over $RAID x ")$DISK_GB GB $( [ -n "$NVME" ] && echo NVMe || echo SCSI) disk) from $VOLID"
+msg "creating VM $VMID ($( [ -n "$UEFI" ] && echo UEFI || echo BIOS ), $MEM MB, $CORES cores, $( [ -n "$RAID" ] && echo "RAID$LEVEL over $RAID x ")$DISK_GB GB $( [ -n "$NVME" ] && echo NVMe || echo SCSI) disk) from $VOLID"
 qm create "$VMID" --name "lunar-install-test" --ostype l26 \
   --memory "$MEM" --cores "$CORES" "${FIRMWARE[@]}" "${DISK[@]}" \
   --ide2 "$VOLID,media=cdrom" --net0 "virtio,bridge=$BRIDGE${VLAN:+,tag=$VLAN}" \
@@ -180,9 +195,12 @@ fi
 # ---------------------------------------------------------------- RAID
 # The driver runs this when the installer is up: it partitions the RAID
 # members in the live system through the guest agent, as a user would with
-# cfdisk (GPT: a BIOS boot partition for grub2, then a Linux RAID partition)
+# cfdisk: GPT, a BIOS boot partition for grub2 (BIOS) or an EFI system
+# partition (UEFI; it can't be on the array), then a Linux RAID partition
 PREP='' RAID_PREP=''
 if [ -n "$RAID" ]; then
+  FIRST_PART=",1MiB,21686148-6449-6E6F-744E-656564454649"
+  [ -z "$UEFI" ] || FIRST_PART=",512MiB,C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
   MEMBERS=''
   for ((n = 0; n < RAID; n++)); do
     MEMBERS+=" /dev/sd$(printf "\\$(printf %o $((97 + n)))")"
@@ -193,7 +211,7 @@ for _ in \$(seq 60); do qm agent $VMID ping > /dev/null 2>&1 && break; sleep 2; 
 qm guest exec $VMID --timeout 120 -- sh -ec '
 for d in$MEMBERS; do
   wipefs -qa \$d
-  printf "label: gpt\\n,1MiB,21686148-6449-6E6F-744E-656564454649\\n,,A19D880F-05FC-4D3B-A006-743F0F84911E\\n" | sfdisk -q \$d
+  printf "label: gpt\\n$FIRST_PART\\n,,A19D880F-05FC-4D3B-A006-743F0F84911E\\n" | sfdisk -q \$d
 done
 udevadm settle
 lsblk -rno NAME$MEMBERS | xargs' |
@@ -300,8 +318,10 @@ def raid(ndisks):
     t.expect('Create a new RAID array', 60)
     t.send(ENTER)                       # Create (the only entry)
     t.expect('Select a raid level', 60)
-    t.send(DOWN + DOWN); t.send(ENTER)  # linear, 0, [1]
-    t.expect('level 1 raid array', 60)
+    # linear, 0, 1, 5, 6
+    level = env['RAID_LEVEL']
+    t.send(DOWN * {'1': 2, '5': 3}[level]); t.send(ENTER)
+    t.expect('level %s raid array' % level, 60)
     t.send(ENTER)                       # md0, the first entry
     for dev in members:
         t.expect('Add a disk to the array', 60)
@@ -350,6 +370,18 @@ def raid(ndisks):
     t.send(TAB); t.send(ENTER)          # the default is no
     t.expect('Check for errors', 60)
     t.send(ENTER)                       # no
+    if env['LOADER'] == 'systemd':
+        # the first disk's EFI system partition as /boot
+        t.expect('Partition Selection Menu', 60)
+        t.send('N'); t.send(ENTER)
+        t.expect('Enter special device node', 60)
+        t.send('sda1' + ENTER)
+        t.expect('Filesystem Selection Menu', 60)
+        t.send(DOWN * 5); t.send(ENTER) # ext4, btrfs, ext3, ext2, xfs, [vfat]
+        t.expect('Select a mount point', 60)
+        t.send(DOWN); t.send(ENTER)     # /, [/boot]
+        t.expect('Formatting it will destroy', 60)
+        t.send(TAB); t.send(ENTER)      # yes
     t.expect('Partition Selection Menu', 60)
     t.send(TAB); t.send(ENTER)          # Done
     t.expect('Step 5 of 8', 60, fails)
@@ -422,7 +454,7 @@ elif phase == 'login':
 EOF
 
 drive() {
-  PASSWORD=$PASSWORD LOADER=$LOADER TRANSFER_MIN=$TRANSFER_MIN RAID=$RAID RAID_PREP=$RAID_PREP \
+  PASSWORD=$PASSWORD LOADER=$LOADER TRANSFER_MIN=$TRANSFER_MIN RAID=$RAID RAID_LEVEL=$LEVEL RAID_PREP=$RAID_PREP \
     python3 -u "$DRIVER" "/var/run/qemu-server/$VMID.serial0" "$LOG" "$1"
 }
 
@@ -498,7 +530,7 @@ esac
 if [ -n "$RAID" ]; then
   MDSTAT=$(echo "$OUT" | sed -n 's/^mdstat: //p')
   # e.g. "md0 : active raid1 sdb2[1] sda2[0]"
-  [[ $MDSTAT == *"active raid1"* ]] || PROBLEMS+=("md0 isn't an active raid1: ${MDSTAT:-no arrays}")
+  [[ $MDSTAT == *"active raid$LEVEL"* ]] || PROBLEMS+=("md0 isn't an active raid$LEVEL: ${MDSTAT:-no arrays}")
   [ "$(grep -o 'sd[a-z]2\[' <<< "$MDSTAT" | wc -l)" -eq "$RAID" ] ||
     PROBLEMS+=("md0 doesn't have all $RAID members: $MDSTAT")
 fi
