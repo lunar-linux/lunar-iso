@@ -66,7 +66,7 @@ express_mkpart() {
         SWAPSIZE=$((DISKSIZE/10))
     fi
 
-    parted $DISK --script mklabel gpt
+    parted $DISK --script mklabel gpt >> $LOG 2>&1
 
     PARTNUM=0
     START=0
@@ -78,15 +78,15 @@ express_mkpart() {
         # BIOS boot partition
         ((PARTNUM++))
         START=1MB
-        parted $DISK --script "mkpart primary fat32 0 $START"
-        parted $DISK --script "set ${PARTNUM} bios_grub on"
+        parted $DISK --script "mkpart primary fat32 0 $START" >> $LOG 2>&1
+        parted $DISK --script "set ${PARTNUM} bios_grub on" >> $LOG 2>&1
         BOOT_FS=ext4
     fi
 
     # boot/EFI partition
     ((PARTNUM++))
-    parted $DISK --script "mkpart primary $BOOT_FS $START $BOOTPART_SIZE"
-    parted $DISK --script "set ${PARTNUM} boot on"
+    parted $DISK --script "mkpart primary $BOOT_FS $START $BOOTPART_SIZE" >> $LOG 2>&1
+    parted $DISK --script "set ${PARTNUM} boot on" >> $LOG 2>&1
     case $BOOT_FS in
         fat32)
             # gparted calls it "fat32", but mkfs wants "vfat", so...
@@ -109,7 +109,7 @@ express_mkpart() {
     ((PARTNUM++))
     PARTNAME=$(part_dev $DISK $PARTNUM)
 
-    parted $DISK --script "mkpart primary ext4 $BOOTPART_SIZE -${SWAPSIZE}M"
+    parted $DISK --script "mkpart primary ext4 $BOOTPART_SIZE -${SWAPSIZE}M" >> $LOG 2>&1
     PARTITIONS[${#PARTITIONS[@]}]="${PARTNAME}:/:ext4:$(determine_mount_opts ${DISK} ext4):$(determine_fsck_pass /)::-F:yes"
     ROOT=$PARTNAME
     block_devices use $ROOT
@@ -118,7 +118,7 @@ express_mkpart() {
     ((PARTNUM++))
     PARTNAME=$(part_dev $DISK $PARTNUM)
 
-    parted $DISK --script "mkpart primary linux-swap -${SWAPSIZE}M 100%"
+    parted $DISK --script "mkpart primary linux-swap -${SWAPSIZE}M 100%" >> $LOG 2>&1
     PARTITIONS[${#PARTITIONS[@]}]="${PARTNAME}:swap:swap:$(determine_mount_opts ${DISK} swap):$(determine_fsck_pass /)::-f:yes"
     SWAP_ENABLED=1
     S_OK=\\Z2

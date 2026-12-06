@@ -204,8 +204,8 @@ target_install_moonbase()
     cp "$TARGET/var/state/lunar/packages" "$TARGET/var/state/lunar/packages.backup"
     cp "$STATE_DIR/depends"        "$TARGET/var/state/lunar/"
     cp "$STATE_DIR/depends.backup" "$TARGET/var/state/lunar/"
-    chroot_run lsh create_module_index
-    chroot_run lsh create_depends_cache
+    chroot_run lsh create_module_index >> $LOG 2>&1
+    chroot_run lsh create_depends_cache >> $LOG 2>&1
   ) >> $LOG 2>&1
 
   target_progress "Updating moonbase plugins"
@@ -300,10 +300,10 @@ target_install_kernel()
   fi
 
   # name the kernel explicitly: the running one may differ (image builds)
-  chroot_run depmod -a "$KVER_FULL"
+  chroot_run depmod -a "$KVER_FULL" >> $LOG 2>&1
   # plugin_call returns 2 when every bootloader plugin passed the call on
   # (they all do, so that each one runs); only 1 means a plugin failed
-  chroot_run lsh update_bootloader "$KVER_FULL" "$KVER"
+  chroot_run lsh update_bootloader "$KVER_FULL" "$KVER" >> $LOG 2>&1
   [ $? -ne 1 ]
 }
 

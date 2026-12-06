@@ -205,7 +205,7 @@ you've rebooted into your new system."
           select_bootloader && T_OK=\\Z2 && install_bootloader &&
           if [ -z "$BOOTLOADER_FAILED" ] && [ "$BOOTLOADER" = grub2 ]; then
             # the kernel step couldn't write grub.cfg without grub installed
-            chroot_run grub-mkconfig -o /boot/grub/grub.cfg
+            chroot_run grub-mkconfig -o /boot/grub/grub.cfg >> $LOG 2>&1
           fi
         else
           select_bootloader

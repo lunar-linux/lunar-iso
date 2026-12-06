@@ -48,7 +48,7 @@ install_grub2()
   then
     if grep '/mnt/boot vfat' /proc/mounts > /dev/null 2>&1
     then
-      chroot_run grub-install --efi-directory=/boot $MBR
+      chroot_run grub-install --efi-directory=/boot $MBR >> $LOG 2>&1
     else
       msgbox "Grub2 installation failed.  This is an EFI system, but no VFAT boot partition has been detected.  You need to create a VFAT /boot partition large enough for the EFI data, your kernels and the initramfs."
       return 1
@@ -65,7 +65,7 @@ install_grub2()
         msgbox "$DISC has a GPT partition table but no BIOS boot partition (1 MiB, type \"BIOS boot\"), so grub2 can't be installed on it."
         return 1
       fi
-      chroot_run grub-install "$DISC" || return 1
+      chroot_run grub-install "$DISC" >> $LOG 2>&1 || return 1
     done
   fi
 }

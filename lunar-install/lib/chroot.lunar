@@ -52,13 +52,13 @@ chroot_run()
     echo "ERROR: An error occurred while executing a command. The command was:"
     echo "ERROR: \"$@\""
     echo "ERROR: "
-    echo "ERROR: You should inspect any output above and retry the command with"
+    echo "ERROR: The output is in $LOG (Alt+F7 on the console). Inspect it and retry the command with"
     echo "ERROR: different input or parameters. Please report the problem if"
     echo "ERROR: you think this error is displayed by mistake."
     echo ""
     echo "Press ENTER to continue"
-    read JUNK
-    ) >&2
+    read JUNK < /dev/tty
+    ) > /dev/tty
   fi
   return $RESULT
 }

@@ -38,7 +38,8 @@ DIALOG="dialog
 Lunar Linux Installer %VERSION% - %CODENAME% (%DATE%)
 --stdout"
 
-LOG="/dev/tty7"
+# everything the installer runs; lunar-install-log.service shows it on tty7
+LOG="/var/log/lunar-install.log"
 
 export IFS=$'\t\n'
 ARCH="$(arch)"

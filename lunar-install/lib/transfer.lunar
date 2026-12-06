@@ -37,13 +37,13 @@ transfer()
           # handle swap
           if [ "$FSYS" == "swap" ]; then
             infobox "Setting up swap on $PART..." 30
-            if ! mkswap $PART &> $LOG; then
+            if ! mkswap $PART &>> $LOG; then
               msgbox "Problem creating swap on $PART. Installation will continue."
             fi
             # create the filesystems if needed for every partition
           elif [ "$FORMAT" == "yes" ]; then
             infobox "Formatting $PART as $FSYS..." 30
-            if ! mkfs.$FSYS $FORCE $PART $CHECK &> $LOG; then
+            if ! mkfs.$FSYS $FORCE $PART $CHECK &>> $LOG; then
               msgbox "Problem creating $FSYS filesystem on $PART. Installation will continue."
             fi
           fi
@@ -55,9 +55,9 @@ transfer()
             if ! echo $FSTAB | grep -q $PART; then
               LABEL=$(fstab_style $PART $FSYS $MOUNTPOINT)
               infobox "Activating swap space" 30
-              if swapon $PART &> $LOG; then
+              if swapon $PART &>> $LOG; then
                 FSTAB="$FSTAB\n$LABEL\t$MOUNTPOINT\t$FSYS\t$MNT_OPTS\t\t0 $FSCK_PASS"
-                swapoff $PART &> $LOG
+                swapoff $PART &>> $LOG
               else
                 msgbox "Problem mounting swap on $PART. Installation will continue."
               fi
@@ -65,7 +65,7 @@ transfer()
             # then try to mount normal FS's
           else
             if [ ! -d $TARGET$MOUNTPOINT ] ; then
-              mkdir -p $TARGET$MOUNTPOINT &> $LOG
+              mkdir -p $TARGET$MOUNTPOINT &>> $LOG
             fi
             if [ "$MNT_OPTS" != "defaults" ]; then
               MNTOPTARGS="-e $MNT_OPTS"
@@ -74,10 +74,10 @@ transfer()
             fi
             infobox "Mounting $PART as $FSYS" 30
             LABEL=$(fstab_style $PART $FSYS $MOUNTPOINT)
-            if mount -n $PART $TARGET$MOUNTPOINT -t $FSYS $MNTOPTSARGS &> $LOG; then
+            if mount -n $PART $TARGET$MOUNTPOINT -t $FSYS $MNTOPTSARGS &>> $LOG; then
               FSTAB="$FSTAB\n$LABEL\t$MOUNTPOINT\t$FSYS\t$MNT_OPTS\t0 $FSCK_PASS"
               if [ "$FSYS" == "swap" ]; then
-                umount -n $PART &> $LOG
+                umount -n $PART &>> $LOG
               fi
             else
               msgbox "Problem mounting $FSYS filesystem on $PART. Installation will continue."
@@ -89,11 +89,11 @@ transfer()
 
     # last we create the swapfile on the target
     if [ -n "$SWAPFILE" ]; then
-      mkdir -p $TARGET$(dirname $SWAPFILE) &> $LOG
+      mkdir -p $TARGET$(dirname $SWAPFILE) &>> $LOG
       infobox "Creating a swapfile of $SWAPSIZE MB at \"$SWAPFILE\"..." 30
-      if dd if=/dev/zero of=$TARGET$SWAPFILE bs=1M count=$SWAPSIZE &> $LOG &&
-        mkswap $TARGET$SWAPFILE &> $LOG &&
-        chmod 000 $TARGET$SWAPFILE &> $LOG
+      if dd if=/dev/zero of=$TARGET$SWAPFILE bs=1M count=$SWAPSIZE &>> $LOG &&
+        mkswap $TARGET$SWAPFILE &>> $LOG &&
+        chmod 000 $TARGET$SWAPFILE &>> $LOG
       then
         FSTAB="$FSTAB\n$SWAPFILE\tswap\tswap\tdefaults\t\t0 0"
       else
@@ -150,7 +150,7 @@ force_drivers+=" md_mod "
 EOF
           fi
         fi
-      ) &> $LOG
+      ) &>> $LOG
     # really we are done now ;^)
     ) | $DIALOG --title " Installing Lunar Linux " --gauge "" 10 70 0
 

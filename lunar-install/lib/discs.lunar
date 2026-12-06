@@ -111,12 +111,12 @@ raid_setup()
               continue
             fi
             # mdadm doesn't load the md driver itself
-            modprobe md_mod
+            modprobe md_mod >> $LOG 2>&1
             # create and start the array here in a single step
             DISCS_A=( $(for DISC in $(echo $DISCS | sed 's/,/\t/g') ; do echo $DISC ; done) )
             SPARE_A=( $(for DISC in $(echo $SPARE | sed 's/,/\t/g') ; do echo $DISC ; done) )
             # note we do not force creation here
-            mdadm --create --run --bitmap=internal --metadata=$METADATA --level $LEVEL -n ${#DISCS_A[@]} -x ${#SPARE_A[@]} /dev/$ARRAYNAME ${DISCS_A[@]} ${SPARE_A[@]}
+            mdadm --create --run --bitmap=internal --metadata=$METADATA --level $LEVEL -n ${#DISCS_A[@]} -x ${#SPARE_A[@]} /dev/$ARRAYNAME ${DISCS_A[@]} ${SPARE_A[@]} >> $LOG 2>&1
             sleep 2
             if ! grep -qw "^$ARRAYNAME" /proc/mdstat ; then
               sleep 5

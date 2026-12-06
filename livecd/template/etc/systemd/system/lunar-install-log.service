@@ -1,0 +1,20 @@
+#  This file is part of Lunar-Linux.
+
+# Shows everything the installers run (lunar-install's $LOG) on tty7.
+[Unit]
+Description=Installer log on tty7
+ConditionPathExists=/dev/tty7
+
+[Service]
+ExecStartPre=/bin/touch /var/log/lunar-install.log
+ExecStart=/usr/bin/tail -n +1 -F /var/log/lunar-install.log
+StandardInput=null
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/tty7
+TTYReset=yes
+TTYVHangup=yes
+Restart=always
+
+[Install]
+WantedBy=installer.target
