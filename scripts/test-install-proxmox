@@ -22,6 +22,7 @@
 #   -s STORAGE  storage for the VM disk (default: local-lvm)
 #   -S STORAGE  storage for ISO files (default: local)
 #   -b BRIDGE   network bridge (default: vmbr0)
+#   -v VLAN     VLAN tag for the network interface (default: 210; -v "" for none)
 #   -m MB       memory (default: 2048)
 #   -c N        cores (default: 2)
 #   -d GB       disk size (default: 16)
@@ -41,17 +42,18 @@
 #
 set -o pipefail
 
-VMID='' DISK_STORAGE=local-lvm ISO_STORAGE=local BRIDGE=vmbr0 MEM=2048 CORES=2
+VMID='' DISK_STORAGE=local-lvm ISO_STORAGE=local BRIDGE=vmbr0 VLAN=210 MEM=2048 CORES=2
 DISK_GB=16 UEFI='' PASSWORD=lunar-test TRANSFER_MIN=60 KEEP='' LOG=''
 
 usage() { sed -n '3,/^set -o/p' "$0" | sed -e '/^set -o/d' -e 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
-while getopts "i:s:S:b:m:c:d:up:t:ko:h" opt; do
+while getopts "i:s:S:b:v:m:c:d:up:t:ko:h" opt; do
   case $opt in
     i) VMID=$OPTARG ;;
     s) DISK_STORAGE=$OPTARG ;;
     S) ISO_STORAGE=$OPTARG ;;
     b) BRIDGE=$OPTARG ;;
+    v) VLAN=$OPTARG ;;
     m) MEM=$OPTARG ;;
     c) CORES=$OPTARG ;;
     d) DISK_GB=$OPTARG ;;
@@ -111,7 +113,7 @@ msg "creating VM $VMID ($( [ -n "$UEFI" ] && echo UEFI || echo BIOS ), $MEM MB, 
 qm create "$VMID" --name "lunar-install-test" --ostype l26 \
   --memory "$MEM" --cores "$CORES" "${FIRMWARE[@]}" \
   --scsihw virtio-scsi-single --scsi0 "$DISK_STORAGE:$DISK_GB" \
-  --ide2 "$VOLID,media=cdrom" --net0 "virtio,bridge=$BRIDGE" \
+  --ide2 "$VOLID,media=cdrom" --net0 "virtio,bridge=$BRIDGE${VLAN:+,tag=$VLAN}" \
   --serial0 socket --agent enabled=1 --boot "order=scsi0;ide2" \
   --description "lunar-install regression test (scripts/test-install-proxmox)" \
   > /dev/null || die "qm create failed"
