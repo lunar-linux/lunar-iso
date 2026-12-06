@@ -413,6 +413,11 @@ elif phase == 'login':
     t.expect(['LOGINOK', 'Login incorrect'], 60)
     if 'Login incorrect' in t.text[max(0, t.pos - 20):t.pos]:
         sys.exit("driver: root login failed")
+    if env.get('RAID'):
+        # the array as root sees it, into the serial log
+        t.send("cat /proc/mdstat; mdadm --detail /dev/md0; echo MD''DONE" + ENTER)
+        t.expect('MDDONE', 60)
+        print("driver: logged /proc/mdstat and mdadm --detail /dev/md0", flush=True)
     t.send('exit' + ENTER)
 EOF
 
@@ -470,6 +475,12 @@ OUT=$(qm guest exec "$VMID" --timeout 300 -- bash -c "$CHECKS" |
       python3 -c 'import json, sys; print(json.load(sys.stdin).get("out-data", ""), end="")') ||
   die "running the checks through the guest agent failed"
 echo "$OUT" | sed 's/^/  /'
+if [ -n "$RAID" ]; then
+  msg "mdadm --detail /dev/md0:"
+  qm guest exec "$VMID" --timeout 60 -- mdadm --detail /dev/md0 |
+    python3 -c 'import json, sys; d = json.load(sys.stdin); print(d.get("out-data", "") + d.get("err-data", ""), end="")' |
+    sed 's/^/    /'
+fi
 STATE=$(echo "$OUT" | sed -n 's/^state: //p')
 ROOTDEV=$(echo "$OUT" | sed -n 's/^root: \([^ ]*\).*/\1/p')
 CMDLINE=$(echo "$OUT" | sed -n 's/^cmdline: //p')
