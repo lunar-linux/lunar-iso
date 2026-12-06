@@ -1,128 +1,176 @@
-#
-# README file for the lunar-iso generation code.
-#
+# lunar-iso
 
--- Goal
+Builds the Lunar Linux install ISO and the Lunar cloud image (qcow2) from
+source.
 
-Most of this code was written to automate the generation of homogeneous
-ISO images based on a fixed set of tools. The code should be as self-
-sufficient as possible and generate as much of the binaries as possible
-so porting to other platforms will be easy. Please keep this in mind if
-you change the scripts and want to include binaries. This should be kept
-to a minimum. Note that this code doesn't do cross builds and it requires a
-Lunar host.
+## Goal
 
-The ISO has been optimized to minimize the number of alien files. These
-should always be as much as possible be provided by modules. The exception
-are stored in template, and include several files which need to be filled
-with something valid before you can start. Please take care of these files
-and try your utter best to make sure you don't add files in the template
-that really (really (really)) do not need to be in there.
+The build should be as self-sufficient as possible and produce as many of
+its own binaries as it can, so that porting to other platforms stays easy.
+Keep this in mind when you change the scripts: prebuilt binaries in this
+tree should be kept to a minimum.
 
+Files on the images that no module installs ("alien" files) should also be
+kept to a minimum. Modules should provide them wherever they can. The
+exceptions live in `template/`. Please do your utmost not to add files to
+`template/` that really (really (really)) don't need to be there.
 
--- Start
+## Requirements
 
-The Makefile should be able to do most of the ISO building automatically, but
-there are a few steps that need to be taken:
+The build no longer needs a Lunar host. It starts with an LFS-style
+temporary toolchain built from source with the host's compiler, so any
+Linux distribution with a working toolchain can run it.
 
- o Copy conf/config.in to conf/config
- o Configure the base parameters of the ISO in conf/config
- 
-The code tries to pollute the host system as little as it can. It will however
-create a build cache for the bootstrap modules if it doesn't exist already.
-Also it will download all the sources of core modules. Last it will install
-cdrtools if mkisofs isn't found.
+- Root access on a full VM or a bare-metal machine, not a container. The
+  build chroots into the tree with bind mounts of `/dev`, `/proc` and `/sys`,
+  and it uses loop devices, vfat and squashfs.
+- Host tools: gcc, g++, make, bison, gawk, texinfo, perl, python3, xz,
+  rsync, wget or curl, and git for `make moonbase-git`.
+- For the ISO: xorriso, mksquashfs and isohybrid (syslinux). On a Lunar host,
+  `make iso` installs any of them that are missing.
+- For the cloud image: qemu-img, losetup, sfdisk, partx, mkfs.vfat,
+  mkfs.ext4, e2fsck and blkid.
+- Disk: about 100 GB. An x86_64 tree is around 20 GB after the bootstrap
+  alone.
 
-The build cache will be copied to cache/ and the sources of the core modules
-will be copied to spool/.
+## Quick start
 
-The cache is used to bootstrap the ISO building. As first stage a few modules
-are build. These modules are then copied to cache/. For the second stage
-this cache is used to build all the core modules.
+```sh
+cp conf/config.in conf/config
+$EDITOR conf/config      # ISO_ARCH, ISO_MAJOR, ISO_CODENAME, ISO_DATE, ...
+make                     # same as make iso
+make cloudimage          # optional, x86_64 only
+make dist                # checksums and xz for the release
+```
 
+The output goes to the top of the tree: `lunar-$(ISO_VERSION).iso` and
+`lunar-$(ISO_VERSION).qcow2`.
 
--- Building it
+`ISO_MAKES` and `BOOTSTRAP_JOBS` in `conf/config` set the parallel jobs.
+`BOOTSTRAP_JOBS` defaults to `ISO_MAKES`.
 
-Run make to build the ISO. The default target will build the completely ISO.
+## How the build works
 
-Here's a brief explanation of the different make targets:
+```
+bootstrap ──> stage1 ──> stage2 ──> kernel + pack ──┬─> iso (+ installer overlay)
+                                                    └─> cloudimage
+```
 
-target			create BUILD/ directory
+1. **bootstrap**: extract the moonbase into `BUILD/`, fetch the sources the
+   bootstrap needs, build a temporary cross toolchain in `BUILD/tools`, then
+   use it to build a minimal set of modules into `BUILD/`.
+2. **stage1**: inside a chroot in `BUILD/`, rebuild the toolchain
+   (`conf/modules.toolchain`) and the minimal system (`conf/modules.stage1`)
+   with `lin`, then copy the package caches to `cache/`.
+3. **stage2**: start over with a clean `BUILD/`, install the stage1
+   packages, rebuild the toolchain (`conf/modules.stage2`), then build every
+   core module that isn't excluded (`conf/modules.exclude`,
+   `conf/modules.exclude.$(ISO_ARCH)`, `conf/modules.kernel`).
+4. **kernel**, **pack** and **installer** package the kernel
+   (`kernels/conf/generic.$(ISO_ARCH)`), the alien files (`aaa_base.tar.xz`)
+   and the installer overlay.
+5. **iso** and **cloudimage** assemble the images from the package caches in
+   `BUILD/var/cache/lunar`. They only read `BUILD/`.
 
-boostrap-lunar		use Lunar host to get the main modules into BUILD/
-boostrap-base		populate BUILD/ directory with generic files
-boostrap		populate BUILD/ directory
+After stage2, `BUILD/` stays a working build root. `make iso` and
+`make cloudimage` only redo the layers whose inputs changed: editing the
+installer or a template file repackages the image in minutes, and the kernel
+is only rebuilt when its config, its patches or the linux module change.
+[docs/build-layers.md](docs/build-layers.md) explains the design.
 
-download-moonbase	download the moonbase, can be used for updating
-moonbase-git		create moonbase package from local git
-install-moonbase	extract the moonbase to BUILD/
-download-lunar		use Lunar host to download all sources
-download		download all sources
+## Directory layout
 
-stage1-spool		copy spool/ to BUILD/
-stage1-moonbase		fix the moonbase cache files
-stage1-toolchain	build gcc, glibc and binutils
-stage1-build		build the main modules
-stage1-cache		copy stage1 to cache/
-stage1			build stage1 and copy to cache/
+| Path             | What it is                                                            |
+|------------------|-----------------------------------------------------------------------|
+| `conf/`          | `config.in` (copy it to `config`) and the module lists for each stage |
+| `template/`      | alien files copied into the build root, and the zlocal moonbase       |
+| `livecd/`        | files for the live system only: release files, systemd units          |
+| `lunar-install/` | the installer                                                         |
+| `kernels/conf/`  | kernel configs, one per arch                                          |
+| `isolinux/`      | BIOS boot loader files, `*.$(ISO_ARCH)` variants                      |
+| `efiboot/`       | systemd-boot entries for UEFI (x86_64)                                |
+| `mkfiles/`       | the make rules, one file for each step                                |
+| `scripts/`       | build helpers and test scripts                                        |
+| `docs/`          | design notes and guides                                               |
 
-stage2-target		create a clean BUILD/
-stage2-base		populate BUILD/ directory with generic files
-stage2-modules		populate BUILD/ with stage1 modules
-stage2-spool		copy spool/ to BUILD/
-stage2-extract-moonbase	extract the moonbase to BUILD/
-stage2-moonbase		fix the moonbase cache files
-stage2-toolchain	build stage2 gcc, glibc and binutils
-stage2-build		build stage2 core modules
-stage2			build stage2 from stage1
+Created by the build, ignored by git:
 
-pack-base		create aaa_base.tar.bz2
-pack			create packages of alien files
+| Path      | What it is                                                                   |
+|-----------|------------------------------------------------------------------------------|
+| `spool/`  | downloaded sources and `moonbase.tar.bz2`                                    |
+| `cache/`  | stage1 package caches; logs and the cloud image work dir                     |
+| `BUILD/`  | the build root                                                               |
+| `stamps/` | markers for the steps that don't produce a single file                       |
+| `ISO/`    | `live/` (live root), `overlay/` (installer and live files), `cd/` (ISO tree) |
 
-linux			build linux kernel
-kernel			create kernel for the ISO and installation
+## Make targets
 
-lunar-installer		copy the installer to BUILD/
-installer		install the insatller on the ISO
+The usual ones:
 
-iso-target		clean stage2 markers
-iso-modules		remove modules not needed on the ISO
-iso-tools		check for mkisofs
-iso-files		create config files for the ISO
-iso-strip		strip all executables
-iso-isolinux		copy isolinux files to BUILD/
-iso			create the ISO from stage2
+| Target              | What it does                                               |
+|---------------------|------------------------------------------------------------|
+| `iso` (default)     | build everything needed and create the ISO                 |
+| `cloudimage`        | create the qcow2 cloud image (x86_64)                      |
+| `dist`              | write sha256 files and compress the ISO with xz            |
+| `kernel`            | build the precompiled kernel package                       |
+| `chroot`            | open a shell in the build root                             |
+| `zlocal-sync`       | copy `template/.../zlocal` into the build root again       |
+| `download-moonbase` | fetch the current `moonbase.tar.bz2` from `MOONBASE_URL`   |
+| `moonbase-git`      | pack `moonbase.tar.bz2` from a local git clone (see below) |
+| `clean-iso`         | remove `ISO/` and the ISO, keep `BUILD/` and the caches    |
+| `clean`             | remove everything the build created                        |
 
-clean			wipes it all away
+Each step can also be run on its own:
 
-The Makefile itself contains no configurable items. Copy the template config
-in the conf/ directory to conf/config and adjust the values as needed for
-your needs.
+| Step      | Targets                                                                                                                                                      |
+|-----------|--------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| bootstrap | `target`, `bootstrap-base`, `install-moonbase`, `bootstrap-sources`, `bootstrap-toolchain`, `bootstrap-modules`, `bootstrap`                                 |
+| download  | `download-lunar` (all core sources into `spool/`), `download`                                                                                                |
+| stage1    | `stage1-spool`, `stage1-moonbase`, `stage1-toolchain`, `stage1-build`, `stage1-cache`, `stage1`                                                              |
+| stage2    | `stage2-target`, `stage2-base`, `stage2-modules`, `stage2-spool`, `stage2-extract-moonbase`, `stage2-moonbase`, `stage2-toolchain`, `stage2-build`, `stage2` |
+| packaging | `pack-base`, `pack`, `kernel` (alias `linux`), `installer` (alias `overlay`)                                                                                 |
+| ISO       | `iso-tools`, `live-root`, `initrd`, `iso-sfs`, `iso-cd`, `iso`                                                                                               |
 
+## Using a git moonbase
 
---- Using git moonbase
+`spool/moonbase.tar.bz2` can be packed from a git clone in the tree, at
+`moonbase-git/core`.
 
-The moonbase.tar.bz2 can be generated from a in-tree git clone. This clone is
-located at moonbase-git/core. make moonbase-git will create this clone if it
-doesn't exist, otherwise it will only update the moonbase.tar.bz2 in spool/.
+1. Run `make moonbase-git`. The first run creates the clone; later runs only
+   repack `spool/moonbase.tar.bz2`.
+2. Make your changes in `moonbase-git/core` and commit them to the active
+   branch. Only committed changes are packed.
+3. Run `make moonbase-git` again to update `spool/moonbase.tar.bz2`.
 
-To use the git moonbase run make moonbase-git first to create the clone. Next
-make you modification by any means. Make sure to commit all modifications to
-the active branch. Only committed changes will be in moonbase.tar.bz2. When
-done making modifications run make moonbase-git to update the moonbase.tar.bz2
-in spool/. This will make the ISO build start from the beginning when running
-make iso.
+A new moonbase makes the next `make iso` start over from the beginning.
 
-To stop using the git moonbase run make download-moonbase. This will overwrite
-the custom moonbase.tar.bz2 in spool/ with the current moonbase.tar.bz2 from
-Lunar-Linux.
+To go back to the official moonbase, run `make download-moonbase`. It
+overwrites `spool/moonbase.tar.bz2` with the current one from Lunar Linux.
 
+Small changes to single modules are usually easier as zlocal overrides in
+`template/var/lib/lunar/moonbase/zlocal`. `make kernel` and `make zlocal-sync`
+pick them up without a new stage2.
 
---- Tips and tricks
+## Tips
 
- o Removing BUILD/ will make start from the last finished stage redoing the
-   next stages: bootstrap, stage1, stage2
+- Steps that don't produce a single file leave a marker in `stamps/`. Delete
+  a marker to redo that step. `cache/.stage1` marks a finished stage1.
+- `make clean-iso` is the quick way to rebuild only the images.
+- Logs for the live root and the cloud image are in `cache/`.
 
- o Some build steps are not file based. These steps use markers. Most of them
-   are placed in BUILD/ some are in spool/ and cache/. Removing such a marker
-   can be used to redo that build step.
+## Testing
+
+| Script                         | What it tests                                                       |
+|--------------------------------|---------------------------------------------------------------------|
+| `scripts/test-cloudimage`      | boots the qcow2 in QEMU with a NoCloud seed and checks provisioning |
+| `scripts/test-install-proxmox` | runs the installer in a throwaway Proxmox VM and boots the result   |
+| `scripts/test-kernel-iso`      | boots any kernel against an existing ISO in QEMU                    |
+
+Each script explains its options in its header.
+
+## Further reading
+
+- [docs/build-layers.md](docs/build-layers.md): the layered ISO and cloud
+  image build
+- [docs/cloud-image.md](docs/cloud-image.md): using the cloud image, with
+  Proxmox VE
