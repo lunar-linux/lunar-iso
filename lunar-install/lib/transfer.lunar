@@ -101,8 +101,14 @@ If you install now, the new system will not boot. Go back to step M (filesystems
     if [ -n "$SWAPFILE" ]; then
       mkdir -p $TARGET$(dirname $SWAPFILE) &>> $LOG
       infobox "Creating a swapfile of $SWAPSIZE MB at \"$SWAPFILE\"..." 30
-      if dd if=/dev/zero of=$TARGET$SWAPFILE bs=1M count=$SWAPSIZE &>> $LOG &&
-        mkswap $TARGET$SWAPFILE &>> $LOG &&
+      # a swap file on btrfs must be NOCOW and uncompressed, or the kernel
+      # refuses to swap on it: btrfs makes such a file itself
+      if [ "$(findmnt -no FSTYPE -T $TARGET$(dirname $SWAPFILE))" == "btrfs" ]; then
+        btrfs filesystem mkswapfile --size ${SWAPSIZE}m $TARGET$SWAPFILE &>> $LOG
+      else
+        dd if=/dev/zero of=$TARGET$SWAPFILE bs=1M count=$SWAPSIZE &>> $LOG &&
+          mkswap $TARGET$SWAPFILE &>> $LOG
+      fi &&
         chmod 000 $TARGET$SWAPFILE &>> $LOG
       then
         FSTAB="$FSTAB\n$SWAPFILE\tswap\tswap\tdefaults\t\t0 0"
