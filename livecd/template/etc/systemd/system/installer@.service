@@ -3,6 +3,9 @@
 [Unit]
 Description=Installer on %I
 After=systemd-user-sessions.service plymouth-quit-wait.service
+# dialog draws once at start: with the console font loaded after that,
+# the first screen on tty1 comes out garbled
+After=systemd-vconsole-setup.service
 
 # If additional gettys are spawned during boot then we should make
 # sure that this is synchronized before getty.target, even though
