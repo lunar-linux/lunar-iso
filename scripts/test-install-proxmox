@@ -40,8 +40,11 @@
 #               systemd-boot), then a Linux RAID partition. SCSI disks only
 #   -l LEVEL    RAID level for -r: 1 (default) or 5 (needs 3 or more disks)
 #   -B          with -r and BIOS: leave out the BIOS boot partitions, so
-#               grub2 can't be installed, and check that the installer says
-#               so, marks the step and warns before leaving (no reboot)
+#               grub2 can't be installed. Checks that the installer says so
+#               and warns before leaving, then fixes the partition types
+#               through the guest agent (as a user would in the installer's
+#               shell), retries from the boot loader step and goes on with
+#               the normal checks
 #   -x N        with -r, after the checks pass: remove member disk N (0 is
 #               the first, /dev/sda) from the VM, boot again and check that
 #               the system comes up with md0 active but degraded
@@ -193,6 +196,7 @@ finish() {
   fi
   [ -z "$DRIVER" ] || rm -f "$DRIVER"
   [ -z "$PREP" ] || rm -f "$PREP"
+  [ -z "$FIX" ] || rm -f "$FIX"
   [ -z "$CAPTURE" ] || kill "$CAPTURE" 2> /dev/null
 }
 trap finish EXIT
@@ -214,7 +218,7 @@ fi
 # members in the live system through the guest agent, as a user would with
 # cfdisk: GPT, a BIOS boot partition for grub2 (BIOS) or an EFI system
 # partition (UEFI; it can't be on the array), then a Linux RAID partition
-PREP='' RAID_PREP='' CAPTURE=''
+PREP='' RAID_PREP='' CAPTURE='' FIX='' RAID_FIX=''
 if [ -n "$RAID" ]; then
   FIRST_PART=",1MiB,21686148-6449-6E6F-744E-656564454649"
   [ -z "$UEFI" ] || FIRST_PART=",512MiB,C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
@@ -238,6 +242,21 @@ lsblk -rno NAME$MEMBERS | xargs' |
   python3 -c 'import json, sys; d = json.load(sys.stdin); print(d.get("out-data", "") + d.get("err-data", ""), end=""); sys.exit(d.get("exitcode", 1))'
 PREPEOF
   RAID_PREP="bash $PREP"
+  if [ -n "$BREAKBOOT" ]; then
+    # -B: what the user does in the shell, make partition 1 BIOS boot
+    FIX=$(mktemp /tmp/test-install-fix-XXXXXX.sh)
+    cat > "$FIX" << FIXEOF
+qm guest exec $VMID --timeout 120 -- sh -ec '
+for d in$MEMBERS; do
+  sfdisk -q --part-type \$d 1 21686148-6449-6E6F-744E-656564454649
+  udevadm trigger --action=change \${d}1
+done
+udevadm settle
+lsblk -rno NAME,PARTTYPENAME$MEMBERS | grep 1 | xargs' |
+  python3 -c 'import json, sys; d = json.load(sys.stdin); print(d.get("out-data", "") + d.get("err-data", ""), end=""); sys.exit(d.get("exitcode", 1))'
+FIXEOF
+    RAID_FIX="bash $FIX"
+  fi
 fi
 
 # ---------------------------------------------------------------- driver
@@ -442,6 +461,31 @@ if phase == 'install':
         print("driver: the installer reported the boot loader failure", flush=True)
         t.send(ENTER)
     t.expect('Step 8 of 8', int(env['TRANSFER_MIN']) * 60, fails)
+    if env.get('BREAKBOOT'):
+        # leaving must warn, and No (the default) goes back to the menu
+        t.send('Z'); t.send(ENTER)
+        t.expect('No boot loader is installed', 60)
+        t.send(ENTER)
+        t.expect('Step 8 of 8', 60)
+        print("driver: leaving warned about the missing boot loader", flush=True)
+        # fix the disks as a user would in the shell, then retry from the
+        # boot loader step
+        import subprocess
+        r = subprocess.run(['bash', '-c', env['RAID_FIX']], capture_output=True, text=True)
+        print("driver: made partition 1 BIOS boot: " + (r.stdout.strip() or r.stderr.strip()), flush=True)
+        if r.returncode != 0:
+            sys.exit("driver: fixing the partition types through the guest agent failed")
+        t.send('B'); t.send(ENTER)      # back to step 7
+        t.expect('Step 7 of 8', 60)
+        t.send('L'); t.send(ENTER)
+        t.expect('Boot loader menu', 60)
+        t.send('G'); t.send(ENTER)
+        t.expect('grub2 MBR install', 60)
+        t.send(ENTER)                   # the member disks
+        t.expect('Step 7 of 8', 300, fails + ('could not be installed', 'no BIOS boot partition'))
+        print("driver: the boot loader retry worked", flush=True)
+        t.send('F'); t.send(ENTER)
+        t.expect('Step 8 of 8', 60)
     t.send('R'); t.send(ENTER)          # root password
     t.expect('New Password', 60)
     t.send(password + ENTER)
@@ -449,14 +493,7 @@ if phase == 'install':
     t.send(password + ENTER)
     t.expect('Step 8 of 8', 60, fails)
     t.send('Z'); t.send(ENTER)          # finished
-    if env.get('BREAKBOOT'):
-        # leaving must warn, and No (the default) goes back to the menu
-        t.expect('No boot loader is installed', 60)
-        t.send(ENTER)
-        t.expect('Step 8 of 8', 60)
-        print("driver: leaving warned about the missing boot loader", flush=True)
-        sys.exit(0)
-    t.expect('Reboot now?', 60)
+    t.expect('Reboot now?', 60, ('No boot loader is installed',))
     t.send('y')                         # the default is no
     print("driver: installation done, rebooting", flush=True)
 
@@ -485,7 +522,7 @@ elif phase == 'login':
 EOF
 
 drive() {
-  PASSWORD=$PASSWORD LOADER=$LOADER TRANSFER_MIN=$TRANSFER_MIN RAID=$RAID RAID_LEVEL=$LEVEL RAID_PREP=$RAID_PREP BREAKBOOT=$BREAKBOOT \
+  PASSWORD=$PASSWORD LOADER=$LOADER TRANSFER_MIN=$TRANSFER_MIN RAID=$RAID RAID_LEVEL=$LEVEL RAID_PREP=$RAID_PREP BREAKBOOT=$BREAKBOOT RAID_FIX=$RAID_FIX \
     python3 -u "$DRIVER" "/var/run/qemu-server/$VMID.serial0" "$LOG" "$1"
 }
 
@@ -495,11 +532,8 @@ msg "serial log: $LOG"
 # ---------------------------------------------------------------- install
 qm start "$VMID" || die "qm start failed"
 drive install || die "installation failed (see $LOG)"
-if [ -n "$BREAKBOOT" ]; then
-  RESULT=0
-  msg "PASS: the installer reported that grub2 couldn't be installed, and warned before leaving"
-  exit 0
-fi
+[ -z "$BREAKBOOT" ] ||
+  msg "boot loader failure: reported, leaving warned, retry after fixing the disks worked"
 
 # ---------------------------------------------------------------- check
 # The installer reboots into the installed system. With grub2 (BIOS) the
