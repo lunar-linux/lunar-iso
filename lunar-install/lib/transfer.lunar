@@ -14,6 +14,18 @@
 #                                                           #
 #############################################################
 
+# make_swapfile FILE MB - make a swap file. One on btrfs must be NOCOW and
+# uncompressed, or the kernel refuses to swap on it: btrfs makes such a
+# file itself
+make_swapfile()
+{
+  if [ "$(findmnt -no FSTYPE -T "$(dirname "$1")")" == "btrfs" ]; then
+    btrfs filesystem mkswapfile --size "$2"m "$1"
+  else
+    dd if=/dev/zero of="$1" bs=1M count="$2" && mkswap "$1"
+  fi
+}
+
 transfer()
 {
   local PROBLEM
@@ -101,14 +113,7 @@ If you install now, the new system will not boot. Go back to step M (filesystems
     if [ -n "$SWAPFILE" ]; then
       mkdir -p $TARGET$(dirname $SWAPFILE) &>> $LOG
       infobox "Creating a swapfile of $SWAPSIZE MB at \"$SWAPFILE\"..." 30
-      # a swap file on btrfs must be NOCOW and uncompressed, or the kernel
-      # refuses to swap on it: btrfs makes such a file itself
-      if [ "$(findmnt -no FSTYPE -T $TARGET$(dirname $SWAPFILE))" == "btrfs" ]; then
-        btrfs filesystem mkswapfile --size ${SWAPSIZE}m $TARGET$SWAPFILE &>> $LOG
-      else
-        dd if=/dev/zero of=$TARGET$SWAPFILE bs=1M count=$SWAPSIZE &>> $LOG &&
-          mkswap $TARGET$SWAPFILE &>> $LOG
-      fi &&
+      if make_swapfile $TARGET$SWAPFILE $SWAPSIZE &>> $LOG &&
         chmod 000 $TARGET$SWAPFILE &>> $LOG
       then
         FSTAB="$FSTAB\n$SWAPFILE\tswap\tswap\tdefaults\t\t0 0"
