@@ -127,9 +127,17 @@ transfer()
         make_lilo_conf
         make_grub_conf
 
-        # Tell dracut to auto enable md devices if used during install
-        if [ -e /proc/mdstat ]; then
-          if egrep -q ^md[0-9]+ /proc/mdstat; then
+        # Tell dracut to auto enable md devices, when the user put one of
+        # the selected partitions (step M) on an md device; arrays that
+        # merely exist on other disks don't count
+        MD_TARGET=
+        for P in "${PARTITIONS[@]}"; do
+          case ${P%%:*} in
+            /dev/md*) MD_TARGET=1 ;;
+          esac
+        done
+        if [ -n "$MD_TARGET" ] && [ -e /proc/mdstat ]; then
+          if grep -Eq '^md[0-9]+' /proc/mdstat; then
             mdadm --examine --scan > $TARGET/etc/mdadm.conf
             cat <<EOF> $TARGET/etc/dracut.conf.d/02-raid.conf
 # Enable software raid automatically using dracut.
