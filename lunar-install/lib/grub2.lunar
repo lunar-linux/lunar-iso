@@ -35,7 +35,7 @@ install_grub2()
 
   if [[ ! -v MBR ]]
   then
-    DISC=$(echo $ROOT | sed 's/[0-9]*$//')
+    DISC=$(part_disk $ROOT)
     MBR=$($DIALOG --title "grub2 MBR install" --menu "" 0 0 0 \
       "$DISC" "Install grub2 MBR on this device" \
       "C"     "Change grub2 MBR install device")

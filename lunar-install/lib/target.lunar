@@ -52,6 +52,23 @@ part_dev()
   esac
 }
 
+# part_disk PARTITION - the disk PARTITION is on: /dev/sda3 -> /dev/sda,
+# /dev/nvme0n1p2 -> /dev/nvme0n1. Asks the kernel first; the name rules
+# are the fallback (and the inverse of part_dev).
+part_disk()
+{
+  local PK
+  PK=$(lsblk -ndo PKNAME "$1" 2> /dev/null)
+  if [ -n "$PK" ]; then
+    echo "/dev/$PK"
+    return
+  fi
+  case "$1" in
+    *[0-9]p[0-9]*) echo "${1%p[0-9]*}" ;;
+    *)             echo "$1" | sed 's/[0-9]*$//' ;;
+  esac
+}
+
 # disk_partition_hybrid DISK - wipe DISK and create the GPT layout used by
 # cloud images and unattended installs: 1 MiB BIOS boot partition (grub2
 # core image), 1 GiB EFI system partition (mounted at /boot, holds kernels

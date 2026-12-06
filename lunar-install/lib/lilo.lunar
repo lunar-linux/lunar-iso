@@ -27,7 +27,7 @@ make_lilo_conf()
 
   UUID=$(blkid -s UUID -o value $ROOT)
 
-  DISC=$(echo $ROOT | sed 's/[0-9]*$//')
+  DISC=$(part_disk $ROOT)
   (
     echo "lba32"
     echo "prompt"
