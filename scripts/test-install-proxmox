@@ -289,12 +289,24 @@ if [ "$LOADER" = "grub2" ]; then
   msg "root login on the serial console: ok"
 fi
 
-msg "waiting for the guest agent"
+# The live ISO runs the guest agent too, and it can still answer while the
+# installer reboots: wait for an agent in a system that wasn't booted live
+guest_cmdline() {
+  qm guest exec "$VMID" --timeout 30 -- cat /proc/cmdline 2> /dev/null |
+    python3 -c 'import json, sys; print(json.load(sys.stdin).get("out-data", ""), end="")' 2> /dev/null
+}
+msg "waiting for the guest agent in the installed system"
+BOOTED=''
 for _ in $(seq 120); do
-  qm agent "$VMID" ping &> /dev/null && break
+  CMDLINE=$(guest_cmdline)
+  case " $CMDLINE " in
+    "  ") ;;                                    # no agent (yet)
+    *" rd.live"*|*"root=live:"*) ;;             # still the live ISO
+    *) BOOTED=1; break ;;
+  esac
   sleep 5
 done
-qm agent "$VMID" ping &> /dev/null || die "the guest agent in the installed system doesn't respond"
+[ -n "$BOOTED" ] || die "no guest agent in an installed system after 10 minutes (last command line: ${CMDLINE:-none})"
 
 CHECKS='echo "state: $(systemctl is-system-running --wait)"
 echo "kernel: $(uname -rm)"
