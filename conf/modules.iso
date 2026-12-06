@@ -74,6 +74,7 @@ ISO_MODULES=acl            \
             pcre2          \
             procps         \
             popt           \
+            qemu-guest-agent \
             readline       \
             sed            \
             shadow         \
