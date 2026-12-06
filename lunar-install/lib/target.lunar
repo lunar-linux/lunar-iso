@@ -230,6 +230,15 @@ EOF
   rm -f "$TARGET/etc/systemd/system/network.target.wants/wpa_supplicant.service"
   rm -f "$TARGET/etc/systemd/system/sockets.target.wants/sshd.socket"
 
+  # Without a network configured ("lnet", cloud-init), networkd manages no
+  # link and wait-online would hold anything wanting network-online.target
+  # until it times out and fails
+  mkdir -p "$TARGET/etc/systemd/system/systemd-networkd-wait-online.service.d"
+  cat << EOF > "$TARGET/etc/systemd/system/systemd-networkd-wait-online.service.d/lunar-network-configured.conf"
+[Unit]
+ConditionPathExistsGlob=/etc/systemd/network/*.network
+EOF
+
   # root user skel files
   find "$TARGET/etc/skel" ! -type d -exec cp '{}' "$TARGET/root" \;
 
