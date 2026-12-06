@@ -111,14 +111,9 @@ menu_select_partitions()
       continue
     fi &&
 
-    case "$FSYS" in
-      btrfs)
-        msgbox "Selecting btrfs as /boot is only supported with grub2, you will need to create a /boot partition and format it as ext2, ext3 or ext4 in order to use different bootloaders."
-        ;;
-      swap)
-        SWAP_ENABLED=1
-        ;;
-    esac
+    if [ "$FSYS" == "swap" ]; then
+      SWAP_ENABLED=1
+    fi
 
     MNTPNT=$(get_mount_point $FSYS) &&
 

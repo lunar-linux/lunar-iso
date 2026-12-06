@@ -60,6 +60,45 @@ select_bootloader() {
   done
 }
 
+# boot_fs_problem - print why the chosen boot loader can't boot the system
+# from the selected partitions, or nothing when it can. The kernels go in
+# /boot, which is the root filesystem unless a separate /boot is selected
+boot_fs_problem() {
+  local P MNT FSYS ROOT_FS='' BOOT_FS='' NAME=${BOOTLOADER/systemd/systemd-boot}
+
+  for P in "${PARTITIONS[@]}"; do
+    IFS=: read -r _ MNT FSYS _ <<< "$P"
+    case $MNT in
+      /)     ROOT_FS=$FSYS ;;
+      /boot) BOOT_FS=$FSYS ;;
+    esac
+  done
+
+  case ${BOOTLOADER:-none} in
+    grub2|systemd)
+      # on UEFI both load the kernels from the EFI system partition
+      if [ -d /sys/firmware/efi ]; then
+        if [ -z "$BOOT_FS" ]; then
+          echo "This computer was started with UEFI, and $NAME needs a separate /boot partition formatted as vfat (the EFI system partition), but no /boot partition is selected."
+        elif [ "$BOOT_FS" != vfat ]; then
+          echo "This computer was started with UEFI, and $NAME needs /boot formatted as vfat (the EFI system partition), but /boot is $BOOT_FS."
+        fi
+      elif [ "$BOOTLOADER" = grub2 ]; then
+        case ${BOOT_FS:-$ROOT_FS} in
+          ""|ext2|ext3|ext4|xfs|btrfs|vfat) ;;
+          *)
+            if [ -n "$BOOT_FS" ]; then
+              echo "grub2 can't read $BOOT_FS, the filesystem of /boot. Format /boot as ext4."
+            else
+              echo "grub2 can't read $ROOT_FS, the filesystem of / (there is no separate /boot). Add a separate ext4 /boot partition, or pick another filesystem for /."
+            fi
+            ;;
+        esac
+      fi
+      ;;
+  esac
+}
+
 install_bootloader() {
   local FAILED=
 

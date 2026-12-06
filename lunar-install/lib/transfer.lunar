@@ -16,6 +16,16 @@
 
 transfer()
 {
+  local PROBLEM
+  PROBLEM=$(boot_fs_problem)
+  if [ -n "$PROBLEM" ]; then
+    msgbox "$PROBLEM
+
+If you install now, the new system will not boot. Go back to step M (filesystems and mount points) to change the partitions, or to step L to pick another boot loader."
+    if ! confirm "The new system will not boot from these partitions. Install anyway?" "--defaultno"; then
+      return
+    fi
+  fi
   msgbox "You should now be ready to install Lunar Linux to your system. Lunar Linux will now create filesystems if needed, make a swapfile if it was selected, and install all Lunar Linux packages to the newly setup system. Make sure you are done with partitioning and filesystem selection."
   if confirm "Are you ready to install lunar?" ;  then
     clear
