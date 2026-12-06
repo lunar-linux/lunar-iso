@@ -173,6 +173,11 @@ you've rebooted into your new system."
   esac
 
   eval "TEST=\$${COMMAND}_OK"
+  # a failed boot loader install marks its step red, but that step is
+  # also the way to retry it
+  if [ "$COMMAND" == "L" ] && [ -n "$BOOTLOADER_FAILED" ]; then
+    TEST=
+  fi
   if [ "$DISABLE" == "on" -a "$TEST" == "\\Z1" ]; then
     $DIALOG --title "Cannot perform this step yet" --colors --msgbox "This action cannot be performed yet. You need to complete one of the earlier steps succesfully first before you can try this action. Please go a step back and perform all the necessary actions before trying this item again. As a guide, the actions that you have performed are \Z2colored green\Z0. The ones that you cannot perform yet are \Z1colored red\Z0." 15 65
     return
