@@ -54,9 +54,12 @@ install_grub2()
       return 1
     fi
   else
-    # one disk, or a comma separated list (the member disks of an md root)
-    for DISC in ${MBR//,/ }; do
-      chroot_run grub-install $DISC || return 1
+    # one disk, or a comma separated list (the member disks of an md
+    # root); the installer's IFS has no space, so split on the commas
+    local DISCS
+    IFS=, read -ra DISCS <<< "$MBR"
+    for DISC in "${DISCS[@]}"; do
+      chroot_run grub-install "$DISC" || return 1
     done
   fi
 }
