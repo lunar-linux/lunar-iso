@@ -39,6 +39,9 @@
 #               partition (UEFI, -u: the first disk's is /boot for
 #               systemd-boot), then a Linux RAID partition. SCSI disks only
 #   -l LEVEL    RAID level for -r: 1 (default) or 5 (needs 3 or more disks)
+#   -B          with -r and BIOS: leave out the BIOS boot partitions, so
+#               grub2 can't be installed, and check that the installer says
+#               so, marks the step and warns before leaving (no reboot)
 #   -x N        with -r, after the checks pass: remove member disk N (0 is
 #               the first, /dev/sda) from the VM, boot again and check that
 #               the system comes up with md0 active but degraded
@@ -58,11 +61,11 @@
 set -o pipefail
 
 VMID='' DISK_STORAGE=local-lvm ISO_STORAGE=local BRIDGE=vmbr0 VLAN=210 MEM=2048 CORES=2
-DISK_GB=16 UEFI='' NVME='' RAID='' LEVEL=1 DEGRADE='' PASSWORD=lunar-test TRANSFER_MIN=60 KEEP='' LOG=''
+DISK_GB=16 UEFI='' NVME='' RAID='' LEVEL=1 DEGRADE='' BREAKBOOT='' PASSWORD=lunar-test TRANSFER_MIN=60 KEEP='' LOG=''
 
 usage() { sed -n '3,/^set -o/p' "$0" | sed -e '/^set -o/d' -e 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
-while getopts "i:s:S:b:v:m:c:d:unr:l:x:p:t:ko:h" opt; do
+while getopts "i:s:S:b:v:m:c:d:unr:l:x:Bp:t:ko:h" opt; do
   case $opt in
     i) VMID=$OPTARG ;;
     s) DISK_STORAGE=$OPTARG ;;
@@ -77,6 +80,7 @@ while getopts "i:s:S:b:v:m:c:d:unr:l:x:p:t:ko:h" opt; do
     r) RAID=$OPTARG ;;
     l) LEVEL=$OPTARG ;;
     x) DEGRADE=$OPTARG ;;
+    B) BREAKBOOT=1 ;;
     p) PASSWORD=$OPTARG ;;
     t) TRANSFER_MIN=$OPTARG ;;
     k) KEEP=1 ;;
@@ -97,6 +101,10 @@ if [ -n "$RAID" ]; then
     5) [ "$RAID" -ge 3 ] || die "RAID5 needs 3 or more disks (-r 3)" ;;
     *) die "-l takes 1 or 5" ;;
   esac
+fi
+if [ -n "$BREAKBOOT" ]; then
+  [ -n "$RAID" ] && [ -z "$UEFI" ] || die "-B needs -r and BIOS"
+  [ -z "$DEGRADE" ] || die "-B and -x don't go together"
 fi
 if [ -n "$DEGRADE" ]; then
   [ -n "$RAID" ] || die "-x needs -r"
@@ -210,6 +218,9 @@ PREP='' RAID_PREP='' CAPTURE=''
 if [ -n "$RAID" ]; then
   FIRST_PART=",1MiB,21686148-6449-6E6F-744E-656564454649"
   [ -z "$UEFI" ] || FIRST_PART=",512MiB,C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
+  # -B: an empty 1 MiB partition of no special type, so the RAID partition
+  # keeps its number and grub2 has nowhere to embed its core image
+  [ -z "$BREAKBOOT" ] || FIRST_PART=",1MiB,0FC63DAF-8483-4772-8E79-3D69D8477DE4"
   MEMBERS=''
   for ((n = 0; n < RAID; n++)); do
     MEMBERS+=" /dev/sd$(printf "\\$(printf %o $((97 + n)))")"
@@ -341,25 +352,16 @@ def raid(ndisks):
         t.send('N'); t.send(ENTER)
         t.expect('Enter special device node', 60)
         t.send(dev[len('/dev/'):] + ENTER)   # after the given "/dev/"
-        # A warning about the 0xFD partition type may come first
-        if t.expect(['Linux RAID Autodetect', 'Add a disk to the array'], 60) != 'Add a disk to the array':
-            t.send(ENTER)
-        else:
-            t.pos -= len('Add a disk to the array')
+        # no warning about the 0xFD partition type any more (#102)
+        t.expect('Add a disk to the array', 60, ('Linux RAID Autodetect',))
+        t.pos -= len('Add a disk to the array')
     t.expect('Add a disk to the array', 60)
     t.send('s'); t.send(ENTER)          # start
     t.expect('Choose metadata version', 60)
-    t.send(DOWN + DOWN); t.send(ENTER)  # 0.90, 1.0, [1.2]
-    # mdadm may ask on the terminal (boot device note, write-intent bitmap)
-    while True:
-        w = t.expect(['[y/N]', 'Initialization of md0 succeeded',
-                      'Initialization and starting of the RAID array failed'], 120)
-        if w == '[y/N]':
-            t.send('y' + ENTER)
-            continue
-        if 'failed' in w:
-            sys.exit("driver: the installer couldn't start md0")
-        break
+    t.send(ENTER)                       # the default, 1.2
+    # mdadm asks nothing on the terminal any more (#102)
+    t.expect('Initialization of md0 succeeded', 120,
+             ('[y/N]', 'Initialization and starting of the RAID array failed'))
     t.send(ENTER)                       # the success message
     t.expect('Create a new RAID array', 60)
     t.send(TAB); t.send(ENTER)          # Exit
@@ -431,6 +433,14 @@ if phase == 'install':
     t.send(ENTER)
     t.expect('Are you ready to install lunar', 60)
     t.send(ENTER)
+    if env.get('BREAKBOOT'):
+        # grub2 can't go on disks without a BIOS boot partition: the
+        # installer must say so instead of carrying on silently
+        t.expect('no BIOS boot partition', int(env['TRANSFER_MIN']) * 60)
+        t.send(ENTER)
+        t.expect('could not be installed', 60)
+        print("driver: the installer reported the boot loader failure", flush=True)
+        t.send(ENTER)
     t.expect('Step 8 of 8', int(env['TRANSFER_MIN']) * 60, fails)
     t.send('R'); t.send(ENTER)          # root password
     t.expect('New Password', 60)
@@ -439,6 +449,13 @@ if phase == 'install':
     t.send(password + ENTER)
     t.expect('Step 8 of 8', 60, fails)
     t.send('Z'); t.send(ENTER)          # finished
+    if env.get('BREAKBOOT'):
+        # leaving must warn, and No (the default) goes back to the menu
+        t.expect('No boot loader is installed', 60)
+        t.send(ENTER)
+        t.expect('Step 8 of 8', 60)
+        print("driver: leaving warned about the missing boot loader", flush=True)
+        sys.exit(0)
     t.expect('Reboot now?', 60)
     t.send('y')                         # the default is no
     print("driver: installation done, rebooting", flush=True)
@@ -468,7 +485,7 @@ elif phase == 'login':
 EOF
 
 drive() {
-  PASSWORD=$PASSWORD LOADER=$LOADER TRANSFER_MIN=$TRANSFER_MIN RAID=$RAID RAID_LEVEL=$LEVEL RAID_PREP=$RAID_PREP \
+  PASSWORD=$PASSWORD LOADER=$LOADER TRANSFER_MIN=$TRANSFER_MIN RAID=$RAID RAID_LEVEL=$LEVEL RAID_PREP=$RAID_PREP BREAKBOOT=$BREAKBOOT \
     python3 -u "$DRIVER" "/var/run/qemu-server/$VMID.serial0" "$LOG" "$1"
 }
 
@@ -478,6 +495,11 @@ msg "serial log: $LOG"
 # ---------------------------------------------------------------- install
 qm start "$VMID" || die "qm start failed"
 drive install || die "installation failed (see $LOG)"
+if [ -n "$BREAKBOOT" ]; then
+  RESULT=0
+  msg "PASS: the installer reported that grub2 couldn't be installed, and warned before leaving"
+  exit 0
+fi
 
 # ---------------------------------------------------------------- check
 # The installer reboots into the installed system. With grub2 (BIOS) the
