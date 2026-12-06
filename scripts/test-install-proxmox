@@ -354,9 +354,9 @@ def raid(ndisks):
     t.send(TAB); t.send(ENTER)          # Done
     t.expect('Step 5 of 8', 60, fails)
     t.send(ENTER)                       # S: swap file
-    t.expect('location for the swapfile', 60)
+    t.expect('Please enter the location', 60)
     t.send(ENTER)                       # /swapfile
-    t.expect('size (in MB) of the swapfile', 60)
+    t.expect('Enter the size', 60)
     t.send(ENTER)
 
 if phase == 'install':
