@@ -45,6 +45,15 @@
 #               through the guest agent (as a user would in the installer's
 #               shell), retries from the boot loader step and goes on with
 #               the normal checks
+#   -f FS       / on FS: ext4, xfs, btrfs, ext3 or ext2. Without -r the disk
+#               is partitioned through the guest agent (a BIOS boot
+#               partition or, with -u, a 512 MiB EFI system partition, then
+#               /) instead of express partitioning, and / is FS with no
+#               separate /boot, so with BIOS grub2 reads the kernels from FS.
+#               With -u the installer must first refuse to install without a
+#               vfat /boot; the test then adds the EFI system partition as
+#               /boot. With -r, md0 is formatted as FS. Checks that / is FS
+#               and that the swap file is active. SCSI disks only
 #   -x N        with -r, after the checks pass: remove member disk N (0 is
 #               the first, /dev/sda) from the VM, boot again and check that
 #               the system comes up with md0 active but degraded
@@ -55,7 +64,8 @@
 #
 # Checks: with BIOS, root logs in on the serial console (the installer sets
 # up a serial console for grub2); with both, the guest agent reports the
-# system state, the mounts, swap, merged /usr and failed units.
+# system state, the mounts, swap, merged /usr and failed units. Swap must
+# be active and / must be ext4 (or the -f filesystem).
 #
 # Exit status: 0 when the installed system boots from the disk (root on
 # /dev/sda, or /dev/nvme0n1 with -n; no live boot options) and systemd
@@ -64,11 +74,11 @@
 set -o pipefail
 
 VMID='' DISK_STORAGE=local-lvm ISO_STORAGE=local BRIDGE=vmbr0 VLAN=210 MEM=2048 CORES=2
-DISK_GB=16 UEFI='' NVME='' RAID='' LEVEL=1 DEGRADE='' BREAKBOOT='' PASSWORD=lunar-test TRANSFER_MIN=60 KEEP='' LOG=''
+DISK_GB=16 UEFI='' NVME='' ROOTFS='' RAID='' LEVEL=1 DEGRADE='' BREAKBOOT='' PASSWORD=lunar-test TRANSFER_MIN=60 KEEP='' LOG=''
 
 usage() { sed -n '3,/^set -o/p' "$0" | sed -e '/^set -o/d' -e 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
-while getopts "i:s:S:b:v:m:c:d:unr:l:x:Bp:t:ko:h" opt; do
+while getopts "i:s:S:b:v:m:c:d:unr:l:f:x:Bp:t:ko:h" opt; do
   case $opt in
     i) VMID=$OPTARG ;;
     s) DISK_STORAGE=$OPTARG ;;
@@ -82,6 +92,7 @@ while getopts "i:s:S:b:v:m:c:d:unr:l:x:Bp:t:ko:h" opt; do
     n) NVME=1 ;;
     r) RAID=$OPTARG ;;
     l) LEVEL=$OPTARG ;;
+    f) ROOTFS=$OPTARG ;;
     x) DEGRADE=$OPTARG ;;
     B) BREAKBOOT=1 ;;
     p) PASSWORD=$OPTARG ;;
@@ -104,6 +115,13 @@ if [ -n "$RAID" ]; then
     5) [ "$RAID" -ge 3 ] || die "RAID5 needs 3 or more disks (-r 3)" ;;
     *) die "-l takes 1 or 5" ;;
   esac
+fi
+if [ -n "$ROOTFS" ]; then
+  case $ROOTFS in
+    ext4|xfs|btrfs|ext3|ext2) ;;
+    *) die "-f takes ext4, xfs, btrfs, ext3 or ext2" ;;
+  esac
+  [ -z "$NVME" ] || die "-f works with SCSI disks only for now"
 fi
 if [ -n "$BREAKBOOT" ]; then
   [ -n "$RAID" ] && [ -z "$UEFI" ] || die "-B needs -r and BIOS"
@@ -176,7 +194,7 @@ if [ -n "$NVME" ]; then
   DISK_DEV=/dev/nvme0n1
 fi
 
-msg "creating VM $VMID ($( [ -n "$UEFI" ] && echo UEFI || echo BIOS ), $MEM MB, $CORES cores, $( [ -n "$RAID" ] && echo "RAID$LEVEL over $RAID x ")$DISK_GB GB $( [ -n "$NVME" ] && echo NVMe || echo SCSI) disk) from $VOLID"
+msg "creating VM $VMID ($( [ -n "$UEFI" ] && echo UEFI || echo BIOS ), $MEM MB, $CORES cores, $( [ -n "$RAID" ] && echo "RAID$LEVEL over $RAID x ")$DISK_GB GB $( [ -n "$NVME" ] && echo NVMe || echo SCSI) disk${ROOTFS:+, / on $ROOTFS}) from $VOLID"
 qm create "$VMID" --name "lunar-install-test" --ostype l26 \
   --memory "$MEM" --cores "$CORES" "${FIRMWARE[@]}" "${DISK[@]}" \
   --ide2 "$VOLID,media=cdrom" --net0 "virtio,bridge=$BRIDGE${VLAN:+,tag=$VLAN}" \
@@ -257,6 +275,21 @@ lsblk -rno NAME,PARTTYPENAME$MEMBERS | grep 1 | xargs' |
 FIXEOF
     RAID_FIX="bash $FIX"
   fi
+elif [ -n "$ROOTFS" ]; then
+  # -f: a BIOS boot partition or an EFI system partition, then /
+  FIRST_PART=",1MiB,21686148-6449-6E6F-744E-656564454649"
+  [ -z "$UEFI" ] || FIRST_PART=",512MiB,C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
+  PREP=$(mktemp /tmp/test-install-prep-XXXXXX.sh)
+  cat > "$PREP" << PREPEOF
+for _ in \$(seq 60); do qm agent $VMID ping > /dev/null 2>&1 && break; sleep 2; done
+qm guest exec $VMID --timeout 120 -- sh -ec '
+wipefs -qa /dev/sda
+printf "label: gpt\\n$FIRST_PART\\n,,0FC63DAF-8483-4772-8E79-3D69D8477DE4\\n" | sfdisk -q /dev/sda
+udevadm settle
+lsblk -rno NAME /dev/sda | xargs' |
+  python3 -c 'import json, sys; d = json.load(sys.stdin); print(d.get("out-data", "") + d.get("err-data", ""), end=""); sys.exit(d.get("exitcode", 1))'
+PREPEOF
+  RAID_PREP="bash $PREP"
 fi
 
 # ---------------------------------------------------------------- driver
@@ -343,15 +376,12 @@ password = env['PASSWORD']
 fails = ('Problem creating', 'Problem mounting', 'Grub2 installation failed',
          'Cannot perform this step yet', 'ERROR: An error occurred')
 
+rootfs = env['ROOTFS'] or 'ext4'
+
 def raid(ndisks):
-    import subprocess
-    # Partition the members in the live system through the guest agent, as
-    # a user would with cfdisk: a BIOS boot partition for grub2 and a Linux
-    # RAID partition on each disk
-    r = subprocess.run(['bash', '-c', env['RAID_PREP']], capture_output=True, text=True)
-    print("driver: partitioned the RAID members: " + (r.stdout.strip() or r.stderr.strip()), flush=True)
-    if r.returncode != 0:
-        sys.exit("driver: partitioning through the guest agent failed")
+    # a BIOS boot partition for grub2 (or an EFI system partition) and a
+    # Linux RAID partition on each disk
+    prep()
     members = ['/dev/sd%s2' % chr(ord('a') + n) for n in range(ndisks)]
     t.send('W'); t.send(ENTER)          # W: software RAID
     t.expect('Create a new RAID array', 60)
@@ -385,34 +415,59 @@ def raid(ndisks):
     t.expect('Create a new RAID array', 60)
     t.send(TAB); t.send(ENTER)          # Exit
     t.expect('Step 3 of 8', 60)
+    start_partitions()
+    assign('md0', rootfs, '/')
+    if env['LOADER'] == 'systemd':
+        assign('sda1', 'vfat', '/boot') # the first disk's EFI system partition
+    done_partitions()
+
+def single():
+    # -f without -r: a BIOS boot partition (BIOS) or an EFI system partition
+    # (UEFI), then / with the filesystem under test. With BIOS there is no
+    # separate /boot: grub2 reads the kernels from that filesystem. With UEFI
+    # /boot is left out at first, so the install step has to refuse
+    prep()
+    start_partitions()
+    assign('sda2', rootfs, '/')
+    done_partitions()
+
+def prep():
+    import subprocess
+    # Partition the disks in the live system through the guest agent, as a
+    # user would with cfdisk
+    r = subprocess.run(['bash', '-c', env['RAID_PREP']], capture_output=True, text=True)
+    print("driver: partitioned the disks: " + (r.stdout.strip() or r.stderr.strip()), flush=True)
+    if r.returncode != 0:
+        sys.exit("driver: partitioning through the guest agent failed")
+
+def start_partitions():
     t.send('M'); t.send(ENTER)          # M: filesystems and mount points
     t.expect('Are you done making partitions', 60)
     t.send(ENTER)
     t.expect('Partition Selection Menu', 60)
-    t.send('N'); t.send(ENTER)          # New: /dev/md0
+
+FILESYSTEMS = ['ext4', 'btrfs', 'ext3', 'ext2', 'xfs', 'vfat']
+MOUNTPOINTS = ['/', '/boot']
+
+def assign(dev, fs, mnt):
+    """In the Partition Selection Menu: format /dev/DEV as FS and mount it
+    at MNT. The installer read the disks before they were partitioned, so
+    the device goes in through "New", which takes any device node"""
+    t.send('N'); t.send(ENTER)
     t.expect('Enter special device node', 60)
-    t.send('md0' + ENTER)
+    t.send(dev + ENTER)                 # after the given "/dev/"
     t.expect('Filesystem Selection Menu', 60)
-    t.send(ENTER)                       # ext4 (the default)
+    t.send(DOWN * FILESYSTEMS.index(fs)); t.send(ENTER)
     t.expect('Select a mount point', 60)
-    t.send(ENTER)                       # /
+    t.send(DOWN * MOUNTPOINTS.index(mnt)); t.send(ENTER)
     t.expect('Formatting it will destroy', 60)
-    t.send(TAB); t.send(ENTER)          # the default is no
-    t.expect('Check for errors', 60)
-    t.send(ENTER)                       # no
-    if env['LOADER'] == 'systemd':
-        # the first disk's EFI system partition as /boot
-        t.expect('Partition Selection Menu', 60)
-        t.send('N'); t.send(ENTER)
-        t.expect('Enter special device node', 60)
-        t.send('sda1' + ENTER)
-        t.expect('Filesystem Selection Menu', 60)
-        t.send(DOWN * 5); t.send(ENTER) # ext4, btrfs, ext3, ext2, xfs, [vfat]
-        t.expect('Select a mount point', 60)
-        t.send(DOWN); t.send(ENTER)     # /, [/boot]
-        t.expect('Formatting it will destroy', 60)
-        t.send(TAB); t.send(ENTER)      # yes
+    t.send(TAB); t.send(ENTER)          # yes (the default is no)
+    if fs.startswith('ext'):
+        t.expect('Check for errors', 60)
+        t.send(ENTER)                   # no
     t.expect('Partition Selection Menu', 60)
+
+def done_partitions():
     t.send(TAB); t.send(ENTER)          # Done
     t.expect('Step 5 of 8', 60, fails)
     t.send(ENTER)                       # S: swap file
@@ -431,6 +486,8 @@ if phase == 'install':
     t.expect('Step 3 of 8', 60)
     if env.get('RAID'):
         raid(int(env['RAID']))
+    elif env['ROOTFS']:
+        single()
     else:
         t.send(ENTER)                   # P: partition discs
         t.expect('Disk Selection Menu', 60)
@@ -448,7 +505,22 @@ if phase == 'install':
         t.send(ENTER)                   # the root disk
     t.expect('Step 7 of 8', 60)
     t.send(ENTER)                       # T: install lunar
-    t.expect('You should now be ready', 60)
+    if env['ROOTFS'] and not env.get('RAID') and env['LOADER'] == 'systemd':
+        # no /boot yet: the install step must refuse before formatting
+        # anything, and No (the default) goes back to the menu
+        t.expect('no /boot partition is selected', 60, ('You should now be ready',))
+        t.send(ENTER)
+        t.expect('Install anyway?', 60)
+        t.send(ENTER)
+        t.expect('Step 7 of 8', 60, ('You should now be ready',))
+        print("driver: the install step refused UEFI without a vfat /boot", flush=True)
+        t.send('M'); t.send(ENTER)      # add the EFI system partition
+        t.expect('Partition Selection Menu', 60)
+        assign('sda1', 'vfat', '/boot')
+        t.send(TAB); t.send(ENTER)      # Done
+        t.expect('Step 7 of 8', 60, fails)
+        t.send('T'); t.send(ENTER)
+    t.expect('You should now be ready', 60, ('will not boot',))
     t.send(ENTER)
     t.expect('Are you ready to install lunar', 60)
     t.send(ENTER)
@@ -522,7 +594,7 @@ elif phase == 'login':
 EOF
 
 drive() {
-  PASSWORD=$PASSWORD LOADER=$LOADER TRANSFER_MIN=$TRANSFER_MIN RAID=$RAID RAID_LEVEL=$LEVEL RAID_PREP=$RAID_PREP BREAKBOOT=$BREAKBOOT RAID_FIX=$RAID_FIX \
+  PASSWORD=$PASSWORD LOADER=$LOADER TRANSFER_MIN=$TRANSFER_MIN RAID=$RAID RAID_LEVEL=$LEVEL ROOTFS=$ROOTFS RAID_PREP=$RAID_PREP BREAKBOOT=$BREAKBOOT RAID_FIX=$RAID_FIX \
     python3 -u "$DRIVER" "/var/run/qemu-server/$VMID.serial0" "$LOG" "$1"
 }
 
@@ -590,6 +662,8 @@ if [ -n "$RAID" ]; then
 fi
 STATE=$(echo "$OUT" | sed -n 's/^state: //p')
 ROOTDEV=$(echo "$OUT" | sed -n 's/^root: \([^ ]*\).*/\1/p')
+ROOTFSTYPE=$(echo "$OUT" | sed -n 's/^root: [^ ]* *//p')
+SWAP=$(echo "$OUT" | sed -n 's/^swap: //p')
 CMDLINE=$(echo "$OUT" | sed -n 's/^cmdline: //p')
 
 qm shutdown "$VMID" --timeout 120 &> /dev/null || qm stop "$VMID" &> /dev/null
@@ -609,6 +683,10 @@ if [ -n "$RAID" ]; then
   [ "$(grep -o 'sd[a-z]2\[' <<< "$MDSTAT" | wc -l)" -eq "$RAID" ] ||
     PROBLEMS+=("md0 doesn't have all $RAID members: $MDSTAT")
 fi
+# express partitioning makes a swap partition, the other ways a swap file
+[ -n "$SWAP" ] || PROBLEMS+=("no active swap")
+[ "$ROOTFSTYPE" = "${ROOTFS:-ext4}" ] ||
+  PROBLEMS+=("/ is \"$ROOTFSTYPE\", not ${ROOTFS:-ext4}")
 case " $CMDLINE " in
   *" rd.live"*|*"root=live:"*) PROBLEMS+=("the kernel command line is a live boot: $CMDLINE") ;;
 esac
