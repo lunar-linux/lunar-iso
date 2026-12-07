@@ -167,7 +167,9 @@ pick them up without a new stage2.
 | `scripts/test-install-proxmox` | `test-install` on a Proxmox VE node (`-H proxmox`)                                       |
 | `scripts/test-kernel-iso`      | boots any kernel against an existing ISO in QEMU                                         |
 
-Each script explains its options in its header.
+Each script explains its options in its header. [docs/testing.md](docs/testing.md)
+describes what the tests check, which ones the CI runs and what isn't
+covered.
 
 ## Further reading
 
@@ -175,3 +177,4 @@ Each script explains its options in its header.
   image build
 - [docs/cloud-image.md](docs/cloud-image.md): using the cloud image, with
   Proxmox VE
+- [docs/testing.md](docs/testing.md): the tests and what they cover
