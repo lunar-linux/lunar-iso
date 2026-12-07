@@ -312,15 +312,9 @@ bootstrap_recipe_libcap()
 
 bootstrap_recipe_lunar()
 {
-  local go_bin
-
-  go_bin="${GO:-$(command -v go || true)}"
-  if [ -z "$go_bin" ]; then
-    bootstrap_log "lunar bootstrap requires a host Go toolchain to build version ${VERSION:-unknown}"
-    return 1
-  fi
-
-  make GO="$go_bin" DESTDIR="$ISO_TARGET" install
+  # lunar installs shell scripts; it needs no Go (an earlier check for a
+  # host Go toolchain only passed on build hosts that happened to have one)
+  make DESTDIR="$ISO_TARGET" install
 
   if [ -x "$ISO_TARGET/bin/lsh" ] && [ ! -e "$ISO_TARGET/usr/sbin/lsh" ]; then
     ln -sf ../../bin/lsh "$ISO_TARGET/usr/sbin/lsh"
