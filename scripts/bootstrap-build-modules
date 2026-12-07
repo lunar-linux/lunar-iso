@@ -359,6 +359,17 @@ bootstrap_write_chroot_driver()
 #!/bin/bash
 set -euo pipefail
 
+# A clean environment: chroot-build passes on the caller's, and what a
+# login shell exports (PKG_CONFIG from pkgconf.rc, say) must not decide
+# whether a module builds. Everything the build needs is set below.
+for _var in \$(compgen -e); do
+  case "\$_var" in
+    HOME|TERM) ;;
+    *) unset "\$_var" ;;
+  esac
+done
+unset _var
+
 JOBS="${JOBS}"
 export HOME=/root
 export LANG=C
