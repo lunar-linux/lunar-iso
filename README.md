@@ -23,11 +23,13 @@ Linux distribution with a working toolchain can run it.
 
 - Root access on a full VM or a bare-metal machine, not a container. The
   build chroots into the tree with bind mounts of `/dev`, `/proc` and `/sys`,
-  and it uses loop devices, vfat and squashfs.
+  and `make cloudimage` uses loop devices.
 - Host tools: gcc, g++, make, bison, gawk, texinfo, perl, python3, xz,
   rsync, wget or curl, and git for `make moonbase-git`.
-- For the ISO: xorriso, mksquashfs and isohybrid (syslinux). On a Lunar host,
-  `make iso` installs any of them that are missing.
+- For the ISO: xorriso, mksquashfs, isohybrid (syslinux), mkfs.ext4 1.43 or
+  newer (for `-d`), mkfs.fat and mtools. On a Lunar host, `make iso` installs
+  the first three and mtools when they are missing. The ISO needs no loop
+  devices or mounts outside the build chroot.
 - For the cloud image: qemu-img, losetup, sfdisk, partx, mkfs.vfat,
   mkfs.ext4, e2fsck and blkid.
 - Disk: about 100 GB. An x86_64 tree is around 20 GB after the bootstrap

@@ -18,49 +18,45 @@ shift 2
 #       !(mount)
 #       /LiveOS
 #          |- rootfs.img
-ROOTFSMNTDIR=$(mktemp -d /tmp/rootfs-XXXXXX)
 SFSDIR=${ISO_DIR:-$ISO_SOURCE/ISO}/sfs
+# The live root with the overlays merged over it. mkfs.ext4 -d fills the
+# image from this directory, so no loop mount is needed
+STAGE=${ISO_DIR:-$ISO_SOURCE/ISO}/rootfs-stage
 ROOTFSIMGDIR=$SFSDIR/LiveOS
 ROOTFSIMG=$ROOTFSIMGDIR/rootfs.img
 
 finishScript() {
-  if mountpoint -q "$ROOTFSMNTDIR"; then
-    umount -d "$ROOTFSMNTDIR" || true
-  fi
-  if ! mountpoint -q "$ROOTFSMNTDIR"; then
-    rmdir "$ROOTFSMNTDIR"
-    rm -rf --one-file-system "$SFSDIR"
-  fi
+  rm -rf --one-file-system "$SFSDIR" "$STAGE"
   rm -f "$OUT.tmp"
 }
 
 trap finishScript 0 2 3 15
 
-rm -rf --one-file-system "$SFSDIR"
-mkdir -p $ROOTFSIMGDIR
-truncate -s 16G $ROOTFSIMG
-mkfs.ext4 -q -O ^has_journal,^resize_inode -E lazy_itable_init=0 -m 0 -F "$ROOTFSIMG"
-tune2fs -i 0 -c 0 $ROOTFSIMG &> /dev/null
-mount $ROOTFSIMG $ROOTFSMNTDIR
-rsync -a "$LIVE"/ $ROOTFSMNTDIR --exclude /.done \
-                                --exclude boot/* \
-                                --exclude etc/lunar/local/* \
-                                --exclude tmp/* \
-                                --exclude var/tmp/* \
-                                --exclude var/spool/* \
-                                --exclude var/log/* \
-                                --exclude usr/include \
-                                --exclude usr/share/man \
-                                --exclude usr/share/info \
-                                --exclude usr/share/doc \
-                                --exclude usr/share/gtk-doc \
-                                --exclude usr/src \
-                                --exclude var/state/lunar/module_history
+rm -rf --one-file-system "$SFSDIR" "$STAGE"
+mkdir -p "$ROOTFSIMGDIR" "$STAGE"
+rsync -a "$LIVE"/ "$STAGE" --exclude /.done \
+                         --exclude boot/* \
+                         --exclude etc/lunar/local/* \
+                         --exclude tmp/* \
+                         --exclude var/tmp/* \
+                         --exclude var/spool/* \
+                         --exclude var/log/* \
+                         --exclude usr/include \
+                         --exclude usr/share/man \
+                         --exclude usr/share/info \
+                         --exclude usr/share/doc \
+                         --exclude usr/share/gtk-doc \
+                         --exclude usr/src \
+                         --exclude var/state/lunar/module_history
 # -K: keep the live root's directory symlinks (merged /usr: /sbin -> usr/sbin)
 for overlay in "$@"; do
-  rsync -aK "$overlay"/ $ROOTFSMNTDIR --exclude /.done
+  rsync -aK "$overlay"/ "$STAGE" --exclude /.done
 done
-umount $ROOTFSMNTDIR
+truncate -s 16G "$ROOTFSIMG"
+mkfs.ext4 -q -O ^has_journal,^resize_inode -E lazy_itable_init=0,root_owner=0:0 -m 0 \
+  -d "$STAGE" -F "$ROOTFSIMG"
+tune2fs -i 0 -c 0 "$ROOTFSIMG" &> /dev/null
+rm -rf --one-file-system "$STAGE"
 mkdir -p "$(dirname "$OUT")"
 mksquashfs "$SFSDIR" "$OUT.tmp" -noappend -comp "xz" -no-progress -quiet
 mv "$OUT.tmp" "$OUT"

@@ -16,6 +16,7 @@ iso-tools:
 	@which isohybrid &> /dev/null || lin syslinux
 	@which mksquashfs &> /dev/null || lin squashfs
 	@which rsync &> /dev/null || lin rsync
+	@which mcopy &> /dev/null || lin mtools
 
 # The modules installed in the live system
 include $(ISO_SOURCE)/conf/modules.iso
@@ -118,7 +119,7 @@ $(ISO_CD)/loader/entries/lunariso-x86_64.conf: $(ISO_SOURCE)/efiboot/loader/entr
 	@$(SUBST) $< > $@
 
 $(EFIBOOT_IMG): $(ISO_CD)/isolinux/linux $(ISO_CD)/isolinux/initrd $(ISO_STAMPS)/.stage2 \
-		$(shell find $(ISO_SOURCE)/efiboot -type f) $(ISO_SOURCE)/scripts/create-efi-image $(ISO_SOURCE)/conf/config
+		$(shell find $(ISO_SOURCE)/efiboot -type f) $(ISO_SOURCE)/scripts/create-efi-image $(ISO_SOURCE)/conf/config | iso-tools
 	@echo "Creating EFI boot image"
 	@$(ISO_SOURCE)/scripts/create-efi-image
 endif
