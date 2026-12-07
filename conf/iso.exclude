@@ -1,0 +1,6 @@
+# Modules built in stage2 but left off the ISO (one per line): their package
+# caches and package list lines are dropped from the live root, so the
+# installer never installs them. The cloud image still gets them (unless
+# conf/cloudimage.exclude lists them). A module here can't also be in
+# conf/modules.iso. Dependencies only these modules need are not left out
+# automatically: list them too.

@@ -5,7 +5,8 @@
 # Build the live system root ($ISO_LIVE) from the package caches of the
 # build root ($ISO_TARGET/var/cache/lunar): the modules in $LIVE_MODULES
 # (conf/modules.iso), the kernel, the live configuration, stripped, plus
-# every package cache for the installer. The build root is only read.
+# the package caches for the installer: all of them except the modules in
+# conf/iso.exclude. The build root is only read.
 # Called by "make live-root" / "make iso"; see docs/build-layers.md.
 #
 # Environment (exported by the Makefile): ISO_SOURCE ISO_TARGET ISO_LIVE
@@ -45,6 +46,13 @@ export TARGET_ARCH=$ISO_ARCH
 for f in "$CACHE_DIR/packages" "$CACHE_DIR/kernels" "$CACHE_DIR/aaa_base.tar.xz" \
          "$CACHE_DIR/linux-$ISO_ARCH.tar.xz" "$MOONBASE_TAR" "$STATE_DIR/depends"; do
   [ -e "$f" ] || die "$f missing: run make kernel pack first"
+done
+
+# Modules built in stage2 but left off the ISO (for the cloud image only)
+ISO_EXCLUDE=$(grep -v -e '^#' -e '^[[:space:]]*$' "$ISO_SOURCE/conf/iso.exclude" 2> /dev/null | xargs)
+for m in $ISO_EXCLUDE; do
+  [[ " $(echo $LIVE_MODULES) " != *" $m "* ]] ||
+    die "$m is in both conf/modules.iso and conf/iso.exclude"
 done
 
 # The live modules, in the order of the package list
@@ -158,6 +166,26 @@ rm -rf "$LIVE/var/cache/lunar"
 mkdir -p "$LIVE/var/cache/lunar"
 cp -al "$CACHE_DIR/." "$LIVE/var/cache/lunar/" 2> /dev/null ||
   cp -a "$CACHE_DIR/." "$LIVE/var/cache/lunar/" || die "copying the package caches"
+
+# Drop the conf/iso.exclude modules: their caches and their package list
+# lines, so the installer never installs them. The files may be hard links
+# into the build root, so replace them, never edit them in place.
+if [ -n "$ISO_EXCLUDE" ]; then
+  msg "leaving out: $ISO_EXCLUDE"
+  for m in $ISO_EXCLUDE; do
+    v=$(grep "^$m:" "$CACHE_DIR/packages" | head -n 1 | cut -d: -f4)
+    if [ -z "$v" ] || ! ls "$LIVE/var/cache/lunar/$m-$v"-*.tar.xz > /dev/null 2>&1; then
+      msg "warning: $m (conf/iso.exclude) has no package cache"
+      continue
+    fi
+    rm -f "$LIVE/var/cache/lunar/$m-$v"-*.tar.xz || die "removing the $m package cache"
+  done
+  while IFS= read -r line; do
+    [[ " $ISO_EXCLUDE " == *" ${line%%:*} "* ]] || echo "$line"
+  done < "$CACHE_DIR/packages" > "$WORK/packages.iso" || die "filtering the package list"
+  rm -f "$LIVE/var/cache/lunar/packages"
+  cp "$WORK/packages.iso" "$LIVE/var/cache/lunar/packages" || die "writing the package list"
+fi
 
 # Last: chroot-build would replace these
 ln -sf /tmp/resolv.conf "$LIVE/etc/resolv.conf"

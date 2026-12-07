@@ -34,6 +34,7 @@ live-root: $(LIVE_DONE)
 $(LIVE_DONE): $(CACHE_DIR)/packages $(CACHE_DIR)/aaa_base.tar.xz $(KERNEL_TARBALL) \
 		$(ISO_SOURCE)/spool/moonbase.tar.bz2 $(ISO_SOURCE)/conf/modules.iso \
 		$(ISO_SOURCE)/scripts/build-live-root $(ISO_SOURCE)/lunar-install/lib/target.lunar \
+		$(wildcard $(ISO_SOURCE)/conf/iso.exclude) \
 		$(LIVE_TEMPLATE_FILES) $(PACKAGE_CACHES) | iso-tools
 	@echo live-root
 	@LIVE_MODULES="$(ISO_MODULES)" $(ISO_SOURCE)/scripts/build-live-root
