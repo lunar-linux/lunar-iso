@@ -24,16 +24,34 @@ Linux distribution with a working toolchain can run it.
 - Root access on a full VM or a bare-metal machine, not a container. The
   build chroots into the tree with bind mounts of `/dev`, `/proc` and `/sys`,
   and `make cloudimage` uses loop devices.
-- Host tools: gcc, g++, make, bison, gawk, texinfo, perl, python3, xz,
-  rsync, wget or curl, and git for `make moonbase-git`.
+- Host tools: bash as `/bin/bash`, gcc, g++, make, bison, gawk, texinfo,
+  perl, python3, xz, rsync, wget or curl, and git for `make moonbase-git`.
+  The makefiles and scripts need bash; a POSIX sh is not enough. Make runs
+  its recipes with `/bin/bash` whatever `/bin/sh` is.
 - For the ISO: xorriso, mksquashfs, mkfs.ext4 1.43 or newer (for `-d`),
-  mkfs.fat and mtools. On a Lunar host, `make iso` installs xorriso,
-  mksquashfs and mtools when they are missing. The ISO needs no loop
-  devices or mounts outside the build chroot.
+  mkfs.fat and mtools. The ISO needs no loop devices or mounts outside the
+  build chroot.
 - For the cloud image: qemu-img, losetup, sfdisk, partx, mkfs.vfat,
   mkfs.ext4, e2fsck and blkid.
 - Disk: about 100 GB. An x86_64 tree is around 20 GB after the bootstrap
   alone.
+
+### Installing the host tools
+
+On a Lunar host, `make iso` installs xorriso, mksquashfs, rsync and mtools
+with `lin` when they are missing. Everything else, mkfs.fat (dosfstools)
+included, has to be installed by hand.
+
+On any other distribution the build installs nothing: install all of the
+tools above yourself before you run `make`. On Debian or Ubuntu these are
+the packages `docker/Dockerfile` uses:
+
+```sh
+apt-get install bison build-essential bzip2 ca-certificates cpio file \
+  gawk git m4 patch perl python3 rsync texinfo wget xz-utils \
+  dosfstools e2fsprogs mtools squashfs-tools xorriso \
+  fdisk qemu-utils util-linux
+```
 
 ## Quick start
 

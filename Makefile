@@ -9,6 +9,10 @@ all: iso
 # all user configurable options are in conf/config
 #
 
+# The recipes use bash features (brace expansion, &>), so don't run them
+# with the host's /bin/sh, which is dash on Debian and Ubuntu
+SHELL := /bin/bash
+
 # need to make this defined during run-time
 ISO_SOURCE:=$(shell bash -c "pwd -P")
 
