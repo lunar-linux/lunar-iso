@@ -425,12 +425,15 @@ DISK_DEV=/dev/sda
 
 RESULT=1 CREATED='' PREP='' RAID_PREP='' CAPTURE='' FIX='' RAID_FIX='' WATCHDOG='' PHASE=setup
 # console_tail [N]: the end of the console (N lines of 110 characters,
-# default 8), escape codes and dialog's line drawing stripped. Full-screen
-# dialogs write few newlines, so this takes the end of the text, not lines
+# default 8), escape codes (CSI, OSC such as systemd's ESC]3008;...ESC\),
+# the other control characters and dialog's line drawing stripped.
+# Full-screen dialogs write few newlines, so this takes the end of the
+# text, not lines
 console_tail() {
   [ -s "$LOG" ] || return 0
-  tail -c 65536 "$LOG" | sed 's/\x1b\[[0-9;?]*[A-Za-z]/ /g; s/\x1b[()][0-9A-Za-z]//g' |
-    tr -d '\016\017' | tr '\r\n' '  ' | tr -s ' qx' | tail -c $((${1:-8} * 110)) |
+  tail -c 65536 "$LOG" |
+    sed 's/\x1b\[[0-9;?!]*[A-Za-z]/ /g; s/\x1b\][^\x07\x1b]*\(\x07\|\x1b\\\)\{0,1\}//g; s/\x1b[()][0-9A-Za-z]//g; s/\x1b[78=>]//g' |
+    tr '\r\n' '  ' | tr -d '\000-\010\013-\037\177' | tr -s ' qx' | tail -c $((${1:-8} * 110)) |
     fold -w 110 | sed 's/^/    /'
 }
 finish() {
@@ -459,7 +462,9 @@ timed_out() {
   exit 1
 }
 trap timed_out USR1
-( sleep $((TOTAL_MIN * 60)); kill -USR1 $$; pkill -P $$ ) &
+# && : finish kills the sleep, and the test must not time out then. The
+# shell's "Terminated" notice for that goes to /dev/null
+( sleep $((TOTAL_MIN * 60)) && { kill -USR1 $$; pkill -P $$; } ) 2> /dev/null &
 WATCHDOG=$!
 
 be_create
