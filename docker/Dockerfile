@@ -10,3 +10,7 @@ RUN apt-get update && \
       dosfstools e2fsprogs mtools squashfs-tools xorriso \
       fdisk qemu-utils util-linux && \
     rm -rf /var/lib/apt/lists/*
+
+# The makefiles and the chroot steps expect /bin/sh to be bash, as on a
+# Lunar host (brace expansion, for one); Debian's is dash
+RUN ln -sf bash /bin/sh
