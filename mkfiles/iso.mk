@@ -13,7 +13,6 @@ XORRISO_EFI_OPTS :=
 # Host system iso tools
 iso-tools:
 	@which xorriso &> /dev/null || lin libisoburn
-	@which isohybrid &> /dev/null || lin syslinux
 	@which mksquashfs &> /dev/null || lin squashfs
 	@which rsync &> /dev/null || lin rsync
 	@which mcopy &> /dev/null || lin mtools

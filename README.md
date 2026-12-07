@@ -26,9 +26,9 @@ Linux distribution with a working toolchain can run it.
   and `make cloudimage` uses loop devices.
 - Host tools: gcc, g++, make, bison, gawk, texinfo, perl, python3, xz,
   rsync, wget or curl, and git for `make moonbase-git`.
-- For the ISO: xorriso, mksquashfs, isohybrid (syslinux), mkfs.ext4 1.43 or
-  newer (for `-d`), mkfs.fat and mtools. On a Lunar host, `make iso` installs
-  the first three and mtools when they are missing. The ISO needs no loop
+- For the ISO: xorriso, mksquashfs, mkfs.ext4 1.43 or newer (for `-d`),
+  mkfs.fat and mtools. On a Lunar host, `make iso` installs xorriso,
+  mksquashfs and mtools when they are missing. The ISO needs no loop
   devices or mounts outside the build chroot.
 - For the cloud image: qemu-img, losetup, sfdisk, partx, mkfs.vfat,
   mkfs.ext4, e2fsck and blkid.
@@ -50,6 +50,22 @@ The output goes to the top of the tree: `lunar-$(ISO_VERSION).iso` and
 
 `ISO_MAKES` and `BOOTSTRAP_JOBS` in `conf/config` set the parallel jobs.
 `BOOTSTRAP_JOBS` defaults to `ISO_MAKES`.
+
+## Building in a container
+
+`make docker-TARGET` runs `make TARGET` in a Docker container that holds the
+host tools (`docker/Dockerfile`, Debian), for example `make docker-iso`. The
+image is built on first use. The tree is mounted at the same path, so
+`BUILD/` and the caches stay on the host, and native and container runs can
+take turns on the same tree. Variables given on the command line are passed
+on (`make docker-iso ISO_MAKES=8`).
+
+The chroot steps need `CAP_SYS_ADMIN` with Docker's AppArmor and seccomp
+profiles turned off. `make docker-cloudimage` also needs loop devices, so it
+runs `--privileged` with the host's `/dev`. Neither is a security boundary:
+the container keeps the host tools fixed, it doesn't sandbox the build.
+`DOCKER` (e.g. `podman`), `DOCKER_IMAGE` and `DOCKER_RUN_OPTS` can be set
+on the command line.
 
 ## How the build works
 
@@ -94,6 +110,7 @@ is only rebuilt when its config, its patches or the linux module change.
 | `mkfiles/`       | the make rules, one file for each step                                |
 | `scripts/`       | build helpers and test scripts                                        |
 | `docs/`          | design notes and guides                                               |
+| `docker/`        | the container for `make docker-TARGET`                                |
 
 Created by the build, ignored by git:
 
