@@ -453,19 +453,13 @@ case "${module}" in
     tracked_install make install
     ;;
   pkgconf)
-    # as the moonbase module does, including the pkg-config name the
-    # later bootstrap modules look for (elfutils' configure needs it)
-    ./configure \
-      --prefix=/usr \
-      --libdir=/usr/lib \
-      --sysconfdir=/etc \
-      --localstatedir=/var \
-      --with-pkg-config-dir=/usr/lib/pkgconfig:/usr/share/pkgconfig \
-      --with-system-libdir=/usr/lib \
-      --with-system-includedir=/usr/include \
-      --disable-static
-    run_make
-    tracked_install make install
+    # the source (a GitHub tag archive) has no configure: meson, as the
+    # generic recipe does, plus the pkg-config name the moonbase module
+    # adds and the later bootstrap modules look for (elfutils' configure
+    # needs it when PKG_CONFIG isn't set)
+    meson setup build --prefix=/usr --libdir=lib --buildtype=release
+    ninja -C build
+    tracked_install ninja -C build install
     tracked_install ln -sf pkgconf /usr/bin/pkg-config
     ;;
   glib-2)
