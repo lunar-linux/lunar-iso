@@ -1,16 +1,16 @@
           MODULE=lunar
-         VERSION=62
+         VERSION=63
 # TEMPORARY: lunar-linux/lunar#206 (install_destdir) before its release.
 # VERSION stays the core one (check-zlocal-versions); the source is the
 # PR commit. Drop this override once a release with #206 is in core.
-          COMMIT=40156748cd5856ddf4919530f74400c16e24a935
+          COMMIT=fbd8f46ac694c9b0e18d5b8b3b395a6bc36a8819
           SOURCE=$MODULE-$VERSION-${COMMIT:0:7}.tar.gz
 SOURCE_DIRECTORY=$BUILD_DIRECTORY/$MODULE-$COMMIT
  SOURCE_URL_FULL=https://github.com/lunar-linux/lunar/archive/$COMMIT.tar.gz
-      SOURCE_VFY=sha256:33649c74c6342eff215c1928cf3e1f6293bdb13c83c07d0230bdb2fb99843e16
+      SOURCE_VFY=sha256:fb0baeaf0e99bb1c0d83b0a224b99cfbcbad60b0e99afc02726597ea5f26d2c4
         WEB_SITE=http://lunar-linux.org/
          ENTERED=20020218
-         UPDATED=20261130
+         UPDATED=20261209
            SHORT="lunar contains the package management tools for Lunar-Linux."
 USE_WRAPPERS=off
 
