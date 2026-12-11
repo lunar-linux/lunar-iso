@@ -106,8 +106,8 @@ stripping).
 
 - **zlocal sync (new, `mkfiles/stage2.mk`):** copy `template/.../zlocal/` into
   `BUILD/var/lib/lunar/moonbase/zlocal/` and run `check-zlocal-versions`, as
-  `stage2-extract-moonbase` does today. Use `rsync -a --delete` on
-  `zlocal/_patches/`, so a removed zpatch is removed from `BUILD` too.
+  `stage2-extract-moonbase` does today. Use `rsync -a --delete` on the
+  whole tree, so a removed override or zpatch is removed from `BUILD` too.
   `stage2-extract-moonbase` calls the same recipe.
 - **`modules.all`:** match `DETAILS` and `DETAILS.$(ISO_ARCH)`, then
   `sort -u`. Today modules with only an arch file, such as lunar-cloud-init
