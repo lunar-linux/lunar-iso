@@ -36,7 +36,7 @@
 #   -S STORAGE  proxmox: storage for ISO files (default: local)
 #   -b BRIDGE   proxmox: network bridge (default: vmbr0)
 #   -v VLAN     proxmox: VLAN tag for the network interface (default: 210;
-#               -v "" for none)
+#               -v "" or -v none for none)
 #   -m MB       memory (default: 2048)
 #   -c N        cores (default: 2)
 #   -d GB       disk size (default: 16)
@@ -108,7 +108,7 @@ while getopts "H:i:w:s:S:b:v:m:c:d:unr:l:f:x:Bp:t:T:ko:h" opt; do
     s) DISK_STORAGE=$OPTARG ;;
     S) ISO_STORAGE=$OPTARG ;;
     b) BRIDGE=$OPTARG ;;
-    v) VLAN=$OPTARG ;;
+    v) VLAN=${OPTARG/#none/} ;;
     m) MEM=$OPTARG ;;
     c) CORES=$OPTARG ;;
     d) DISK_GB=$OPTARG ;;
