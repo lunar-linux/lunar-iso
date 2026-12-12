@@ -178,6 +178,8 @@ force_drivers+=" md_mod "
 EOF
           fi
         fi
+
+        target_enable_by_use
       ) &>> $LOG
     # really we are done now ;^)
     ) | $DIALOG --title " Installing Lunar Linux " --gauge "" 10 70 0
