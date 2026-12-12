@@ -26,7 +26,9 @@ for n in ${REPOS[@]}; do
     # Clone the repo if it doesn't exists. Helping the user here.
     git clone https://github.com/lunar-linux/moonbase-$n $P
   fi
-  ( cd $P; git archive -o ../$n.tar --format=tar --prefix=$n/ HEAD )
+  # make runs as root and the checkout may belong to someone else (the CI
+  # user): git refuses such a repo unless it is named safe
+  ( cd $P; git -c safe.directory="$P" archive -o ../$n.tar --format=tar --prefix=$n/ HEAD )
   tar -tf $P.tar \
     | grep '/DETAILS$' \
     | sed 's/\/DETAILS$//' \

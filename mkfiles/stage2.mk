@@ -120,8 +120,9 @@ $(ISO_SOURCE)/conf/modules.all: $(ISO_SOURCE)/spool/moonbase.tar.bz2 FORCE
 	@echo ALL_MODULES=`tar -tf $< | sed -n 's@^moonbase/core/\([^/]*/\)*\([^/]\+\)/DETAILS\(\.$(ISO_ARCH)\)\?$$@\2@p' | LC_ALL=C sort -u` > $@.tmp
 	@if cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; fi
 
-# not for "make clean" or the tests alone: making it can download moonbase
-ifneq ($(if $(MAKECMDGOALS),$(filter-out clean test test-%,$(MAKECMDGOALS)),all),)
+# not for "make clean", the tests or moonbase-git alone: making it can
+# download moonbase
+ifneq ($(if $(MAKECMDGOALS),$(filter-out clean test test-% moonbase-git,$(MAKECMDGOALS)),all),)
 -include $(ISO_SOURCE)/conf/modules.all
 endif
 include $(ISO_SOURCE)/conf/modules.stage2
