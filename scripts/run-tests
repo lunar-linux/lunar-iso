@@ -1,0 +1,374 @@
+#!/bin/bash
+#
+# run-tests [options] ISO
+# run-tests -l SUITE [-a ARCH]
+#
+# Runs a suite of installer tests from conf/tests with scripts/test-install
+# and, with -c, the cloud image test (scripts/test-cloudimage, BIOS and
+# UEFI) alongside, then prints a summary table. The make targets test-smoke,
+# test-full, test-smoke-proxmox and test-full-proxmox call this; see
+# docs/testing.md.
+#
+# Each test writes RESULTS/NAME.out (its output) and, for the installer
+# tests, RESULTS/NAME.log (the serial console). The summary goes to
+# RESULTS/summary.txt. RESULTS is emptied first.
+#
+# Three ways to run:
+#   qemu      (default) the VMs run here with QEMU/KVM
+#   proxmox   -H proxmox: on a Proxmox VE node, as root there
+#   -R SSH    from another machine: copies the test scripts and the ISO to
+#             the Proxmox VE node SSH (user@host, root there) and runs the
+#             installer tests on it; the cloud image test (-c) runs here
+#             with QEMU. The results are copied back
+#
+# Options:
+#   -l SUITE    print the tests of SUITE, one "NAME<TAB>OPTIONS" per line,
+#               and exit (lunar-ci's pipeline reads the lists with this)
+#   -s SUITE    the installer tests to run: smoke (default) or full
+#   -t NAMES    run these tests (names from conf/tests, space separated)
+#               instead of a suite; -t "" runs none
+#   -a ARCH     the ISO's architecture: x86_64 (default) or i686. With
+#               i686 the UEFI tests (-u) are left out
+#   -c IMAGE    also test the cloud image IMAGE (qcow2) with QEMU here
+#   -H HOST     qemu (default) or proxmox
+#   -R SSH      run the installer tests on the Proxmox VE node SSH
+#   -j N        installer tests at once (default 1). Each is a VM with 2 GB
+#               of memory; with qemu, more than one at a time can make the
+#               serial console timing unreliable
+#   -S STORAGE  proxmox: storage for ISO images (default: local). With -R
+#               the ISO is uploaded there unless the same file is there
+#   -e OPTS     extra test-install options for every test, such as
+#               "-s STORAGE -b BRIDGE -v VLAN" for Proxmox
+#   -o DIR      results directory (default: ./test-results)
+#
+# Exit status: 0 when every test passed, 1 when one failed, 2 on a usage
+# or setup error.
+#
+set -o pipefail
+
+HERE=$(dirname "$(readlink -f "$0")")
+TESTS_FILE=$HERE/../conf/tests
+RDIR='' LIST='' SUITE=smoke NAMES='' NAMES_SET='' ARCH=x86_64 IMAGE='' HOST=qemu REMOTE='' JOBS=1
+ISO_STORAGE='' EXTRA='' RESULTS=./test-results NO_SUMMARY=''
+
+usage() { sed -n '3,/^set -o/p' "$0" | sed -e '/^set -o/d' -e 's/^# \{0,1\}//'; exit "${1:-0}"; }
+msg() { echo "$(date +%H:%M:%S) run-tests: $*"; }
+die() {
+  msg "ERROR: $*" >&2
+  [ -z "$RDIR" ] || ssh "$REMOTE" "rm -rf $RDIR"
+  exit 2
+}
+
+# -N (internal, for -R): don't print the summary, the caller does
+while getopts "l:s:t:a:c:H:R:j:S:e:o:Nh" opt; do
+  case $opt in
+    l) LIST=$OPTARG ;;
+    s) SUITE=$OPTARG ;;
+    t) NAMES=$OPTARG NAMES_SET=1 ;;
+    a) ARCH=$OPTARG ;;
+    c) IMAGE=$OPTARG ;;
+    H) HOST=$OPTARG ;;
+    R) REMOTE=$OPTARG ;;
+    j) JOBS=$OPTARG ;;
+    S) ISO_STORAGE=$OPTARG ;;
+    e) EXTRA=$OPTARG ;;
+    o) RESULTS=$OPTARG ;;
+    N) NO_SUMMARY=1 ;;
+    h) usage 0 ;;
+    *) usage 2 ;;
+  esac
+done
+shift $((OPTIND - 1))
+
+case $ARCH in x86_64|i686) ;; *) die "-a takes x86_64 or i686" ;; esac
+case $HOST in qemu|proxmox) ;; *) die "-H takes qemu or proxmox" ;; esac
+[[ $JOBS =~ ^[1-9][0-9]*$ ]] || die "-j takes a number"
+[ -f "$TESTS_FILE" ] || die "$TESTS_FILE not found"
+
+# The tests of conf/tests as "NAME<TAB>OPTIONS" lines: those of suite $1,
+# or with -t the ones named; UEFI tests left out for i686
+tests_lines() { grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$TESTS_FILE"; }
+
+select_tests() {
+  local suite=$1 name suites opts
+  while read -r name suites opts; do
+    if [ -n "$NAMES_SET" ]; then
+      [[ " $NAMES " == *" $name "* ]] || continue
+    else
+      [[ ",$suites," == *",$suite,"* ]] || continue
+    fi
+    [ "$ARCH" = x86_64 ] || [[ " $opts " != *" -u "* ]] || continue
+    printf '%s\t%s\n' "$name" "$opts"
+  done < <(tests_lines)
+}
+
+check_names() {
+  local n
+  for n in $NAMES; do
+    tests_lines | awk -v n="$n" '$1 == n { f = 1 } END { exit !f }' || die "no test $n in $TESTS_FILE"
+  done
+}
+
+check_suite() {
+  tests_lines |
+    awk -v s="$1" '{ n = split($2, a, ","); for (i = 1; i <= n; i++) if (a[i] == s) f = 1 } END { exit !f }' ||
+    die "no suite $1 in $TESTS_FILE"
+}
+
+if [ -n "$LIST" ]; then
+  check_suite "$LIST"
+  select_tests "$LIST"
+  exit
+fi
+
+[ $# -eq 1 ] || usage 2
+ISO=$1
+if [ -n "$NAMES_SET" ]; then check_names; else check_suite "$SUITE"; fi
+mapfile -t TESTS < <(select_tests "$SUITE")
+if [ -n "$IMAGE" ]; then
+  [ -f "$IMAGE" ] || die "$IMAGE not found"
+  IMAGE=$(readlink -f "$IMAGE")
+fi
+case $ISO in
+  *:iso/*) [ "$HOST" = proxmox ] && [ -z "$REMOTE" ] || die "a volume id as ISO needs -H proxmox" ;;
+  *) [ -f "$ISO" ] || die "$ISO not found" ;;
+esac
+
+# emptied first, but only when it is a results directory (or empty)
+if [ -n "$(ls -A "$RESULTS" 2> /dev/null)" ] && [ ! -f "$RESULTS/summary.txt" ] &&
+   [ -z "$(ls "$RESULTS"/*.rc 2> /dev/null)" ]; then
+  die "$RESULTS isn't empty and holds no test results: not emptying it"
+fi
+rm -rf "$RESULTS" && mkdir -p "$RESULTS" || die "can't create $RESULTS"
+RESULTS=$(readlink -f "$RESULTS")
+
+# NAME.rc holds "EXIT-STATUS SECONDS" once a test is done
+declare -A PIDS OPTS
+ORDER=()
+for t in "${TESTS[@]}"; do
+  ORDER+=("${t%%$'\t'*}")
+  OPTS[${t%%$'\t'*}]=${t#*$'\t'}
+done
+CLOUD_PID=''
+
+# The cloud image test, BIOS then UEFI, in the background
+start_cloudimage() {
+  [ -n "$IMAGE" ] || return 0
+  local fw
+  for fw in bios uefi; do
+    ORDER+=("cloudimage-$fw")
+    OPTS[cloudimage-$fw]=$fw
+  done
+  (
+    # the edk2-ovmf module's firmware when installed, else qemu's own
+    if [ -z "$OVMF_CODE" ] && [ -f /usr/share/edk2/x64/OVMF_CODE.4m.fd ]; then
+      export OVMF_CODE=/usr/share/edk2/x64/OVMF_CODE.4m.fd OVMF_VARS=/usr/share/edk2/x64/OVMF_VARS.4m.fd
+    fi
+    mkdir -p "$RESULTS/work-cloudimage"
+    for fw in bios uefi; do
+      start=$(date +%s)
+      TMPDIR=$RESULTS/work-cloudimage "$HERE/test-cloudimage" "$IMAGE" "$fw" > "$RESULTS/cloudimage-$fw.out" 2>&1
+      echo "$? $(($(date +%s) - start))" > "$RESULTS/cloudimage-$fw.rc"
+      msg "$( [ "$(cut -d' ' -f1 < "$RESULTS/cloudimage-$fw.rc")" = 0 ] && echo PASS || echo FAIL) cloudimage-$fw"
+    done
+    rm -rf "$RESULTS/work-cloudimage"
+  ) &
+  CLOUD_PID=$!
+  msg "start cloudimage-bios and cloudimage-uefi (output: $RESULTS/cloudimage-*.out)"
+}
+
+# ---------------------------------------------------------------- remote
+# Copy the scripts and the ISO to the node, run this script there with
+# -H proxmox, copy the results back
+run_remote() {
+  local name iso_sha dest storage=${ISO_STORAGE:-local} q_args rc ssh_t=()
+  if [ ${#TESTS[@]} -eq 0 ]; then
+    # only the cloud image: nothing to do on the node
+    start_cloudimage
+    wait "$CLOUD_PID"
+    return 0
+  fi
+  name=$(basename "$ISO")
+  # a terminal on the node: Ctrl-C and a dropped connection reach the tests
+  # there, which then remove their VMs
+  [ -t 0 ] && ssh_t=(-t)
+  RDIR=$(ssh "$REMOTE" 'mktemp -d /tmp/lunar-iso-tests.XXXXXX') || die "can't reach $REMOTE"
+  ssh "$REMOTE" "mkdir $RDIR/scripts $RDIR/conf" &&
+    scp -q "$HERE"/{run-tests,test-install,test-install-driver.py} "$REMOTE:$RDIR/scripts/" &&
+    scp -q "$TESTS_FILE" "$REMOTE:$RDIR/conf/tests" || die "copying the test scripts to $REMOTE"
+
+  dest=$(ssh "$REMOTE" "pvesm path $(printf %q "$storage:iso/$name")") ||
+    die "$REMOTE: storage $storage can't hold ISO images (is it a Proxmox VE node?)"
+  iso_sha=$(sha256sum "$ISO" | cut -d' ' -f1)
+  if [ "$(ssh "$REMOTE" "sha256sum $(printf %q "$dest") 2> /dev/null" | cut -d' ' -f1)" != "$iso_sha" ]; then
+    msg "uploading $name to $REMOTE:$dest"
+    scp -q "$ISO" "$REMOTE:$(printf %q "$dest.part")" &&
+      ssh "$REMOTE" "mv $(printf %q "$dest.part") $(printf %q "$dest")" || die "uploading the ISO"
+  else
+    msg "$REMOTE has $name already"
+  fi
+
+  start_cloudimage
+  q_args=(-H proxmox -N -a "$ARCH" -j "$JOBS" -o "$RDIR/results")
+  [ -z "$EXTRA" ] || q_args+=(-e "$EXTRA")
+  if [ -n "$NAMES_SET" ]; then q_args+=(-t "$NAMES"); else q_args+=(-s "$SUITE"); fi
+  msg "running the installer tests on $REMOTE"
+  ssh "${ssh_t[@]}" -o ServerAliveInterval=60 "$REMOTE" \
+    "$RDIR/scripts/run-tests $(printf '%q ' "${q_args[@]}") $(printf %q "$storage:iso/$name")"
+  rc=$?
+  ssh "$REMOTE" "tar -C $RDIR/results -cf - ." | tar -C "$RESULTS" -xf - ||
+    msg "copying the results from $REMOTE failed"
+  ssh "$REMOTE" "rm -rf $RDIR"
+  RDIR=''
+  [ -z "$CLOUD_PID" ] || wait "$CLOUD_PID"
+  return $rc
+}
+
+# ---------------------------------------------------------------- local
+# One installer test in the background
+start_test() {
+  local name=$1 opts=$2 id
+  local -a args
+  # options from conf/tests and -e: split on spaces, as on a command line
+  read -r -a args <<< "$opts $EXTRA"
+  if [ "$HOST" = proxmox ]; then
+    # the next VM id free in the whole cluster; the VMs started before may
+    # not exist yet, so count on from the last one
+    while ! pvesh get /cluster/nextid --vmid "$NEXT_ID" &> /dev/null; do
+      NEXT_ID=$((NEXT_ID + 1))
+    done
+    id=$NEXT_ID
+    NEXT_ID=$((NEXT_ID + 1))
+    args+=(-H proxmox -i "$id")
+  else
+    id=rt-$name
+    args+=(-H qemu -i "$id" -w "$RESULTS/work-$name")
+  fi
+  args+=(-o "$RESULTS/$name.log" "$ISO")
+  (
+    start=$(date +%s)
+    if [ "$JOBS" -eq 1 ]; then
+      "$HERE/test-install" "${args[@]}" 2>&1 | tee "$RESULTS/$name.out"
+    else
+      "$HERE/test-install" "${args[@]}" > "$RESULTS/$name.out" 2>&1
+    fi
+    echo "$? $(($(date +%s) - start))" > "$RESULTS/$name.rc"
+  ) &
+  PIDS[$name]=$!
+  msg "start $name (${opts:-defaults}; VM $id${OUT_HINT:+; $RESULTS/$name.out})"
+}
+
+# Report the tests that ended since the last call
+reap() {
+  local name rc secs
+  for name in "${!PIDS[@]}"; do
+    if [ -f "$RESULTS/$name.rc" ]; then
+      read -r rc secs < "$RESULTS/$name.rc"
+    elif ! kill -0 "${PIDS[$name]}" 2> /dev/null; then
+      echo "1 0" > "$RESULTS/$name.rc"
+      rc=1
+    else
+      continue
+    fi
+    msg "$([ "$rc" = 0 ] && echo PASS || echo FAIL) $name"
+    unset "PIDS[$name]"
+  done
+}
+
+run_local() {
+  local t name
+  if [ "$HOST" = proxmox ]; then
+    command -v qm > /dev/null || die "qm not found: -H proxmox runs on a Proxmox VE node"
+    NEXT_ID=$(pvesh get /cluster/nextid) || die "no free VM id"
+    # an ISO file goes into the ISO storage once here, not by every test
+    # at the same time
+    if [[ $ISO != *:iso/* ]] && [ ${#TESTS[@]} -gt 0 ]; then
+      local volid dest
+      volid=${ISO_STORAGE:-local}:iso/$(basename "$ISO")
+      dest=$(pvesm path "$volid") || die "storage ${ISO_STORAGE:-local} can't hold ISO images"
+      if ! cmp -s "$ISO" "$dest"; then
+        msg "copying $ISO to $volid"
+        cp "$ISO" "$dest.tmp" && mv "$dest.tmp" "$dest" || die "copying the ISO"
+      fi
+      ISO=$volid
+    fi
+  fi
+  [ "$JOBS" -eq 1 ] || OUT_HINT=1
+  start_cloudimage
+  for t in "${TESTS[@]}"; do
+    name=${t%%$'\t'*}
+    while [ ${#PIDS[@]} -ge "$JOBS" ]; do
+      wait -n "${PIDS[@]}" 2> /dev/null
+      reap
+    done
+    start_test "$name" "${OPTS[$name]}"
+    # VMs started at the same moment compete for the node's disks
+    [ "$JOBS" -eq 1 ] || { sleep 5; reap; }
+  done
+  while [ ${#PIDS[@]} -gt 0 ]; do
+    wait -n "${PIDS[@]}" 2> /dev/null
+    reap
+  done
+  [ -z "$CLOUD_PID" ] || wait "$CLOUD_PID"
+}
+
+# ---------------------------------------------------------------- summary
+summary() {
+  local name rc secs time reason nfail=0 lines=()
+  lines+=("| Test             | Result | Time    | Options              |"
+          "|------------------|--------|---------|----------------------|")
+  for name in "${ORDER[@]}"; do
+    rc=1 secs=0
+    [ ! -f "$RESULTS/$name.rc" ] || read -r rc secs < "$RESULTS/$name.rc"
+    [ "$rc" = 0 ] || nfail=$((nfail + 1))
+    time=$(printf '%dm%02ds' $((secs / 60)) $((secs % 60)))
+    lines+=("$(printf '| %-16s | %-6s | %7s | %-20s |' "$name" "$([ "$rc" = 0 ] && echo PASS || echo FAIL)" "$time" "${OPTS[$name]:-(defaults)}")")
+  done
+  lines+=("" "$((${#ORDER[@]} - nfail)) of ${#ORDER[@]} passed")
+  for name in "${ORDER[@]}"; do
+    rc=1
+    [ ! -f "$RESULTS/$name.rc" ] || read -r rc secs < "$RESULTS/$name.rc"
+    [ "$rc" != 0 ] || continue
+    # the test's own FAIL/ERROR lines, else the end of its output
+    reason=$({ grep -a -E 'test-install: (FAIL|ERROR)|driver: (timed out|found)|^ *FAIL |^missing ' "$RESULTS/$name.out" ||
+               tail -n 5 "$RESULTS/$name.out"; } 2> /dev/null | cut -c1-300 | tail -n 8)
+    lines+=("" "$name:")
+    while IFS= read -r t; do lines+=("    $t"); done <<< "${reason:-no output}"
+  done
+  printf '%s\n' "${lines[@]}" > "$RESULTS/summary.txt"
+  echo
+  cat "$RESULTS/summary.txt"
+  echo
+  echo "Results: $RESULTS"
+  [ "$nfail" -eq 0 ]
+}
+
+# Ctrl-C reaches the tests too (same process group): wait for them to
+# clean up their VMs
+interrupted() {
+  msg "interrupted, waiting for the tests to clean up"
+  wait
+  [ -z "$RDIR" ] || ssh "$REMOTE" "rm -rf $RDIR"
+  exit 130
+}
+trap interrupted INT TERM HUP
+
+if [ ${#TESTS[@]} -eq 0 ] && [ -z "$IMAGE" ]; then
+  die "no tests to run"
+fi
+if [ -n "$REMOTE" ]; then
+  run_remote
+  rc=$?
+  # setup errors on the node (no qm, bad ISO): nothing ran
+  [ "$rc" -ne 2 ] || [ -n "$(ls "$RESULTS"/*.rc 2> /dev/null)" ] || exit 2
+else
+  run_local
+fi
+if [ -n "$NO_SUMMARY" ]; then
+  # for -R: the caller prints the summary; fail when a test did
+  for t in "${ORDER[@]}"; do
+    [ "$(cut -d' ' -f1 "$RESULTS/$t.rc" 2> /dev/null)" = 0 ] || exit 1
+  done
+  exit 0
+fi
+summary || exit 1

@@ -78,6 +78,7 @@ include mkfiles/installer.mk
 include mkfiles/iso.mk
 include mkfiles/cloudimage.mk
 include mkfiles/docker.mk
+include mkfiles/test.mk
 
 clean:
 	rm -rf --one-file-system $(ISO_TARGET) $(ISO_DIR) $(ISO_SOURCE)/{spool,cache,stamps,efiboot.img}

@@ -5,10 +5,11 @@ test covers yet. Each script's header lists all of its options.
 
 | Script                         | What it tests                                                      | Run by the CI |
 |--------------------------------|--------------------------------------------------------------------|---------------|
-| `scripts/test-install`         | the ISO: installs with lunar-install in a VM, boots the result     | yes, 13 tests |
+| `scripts/test-install`         | the ISO: installs with lunar-install in a VM, boots the result     | yes, 17 tests |
 | `scripts/test-install-proxmox` | the same on a Proxmox VE node (`test-install -H proxmox`)          | no            |
 | `scripts/test-cloudimage`      | the cloud image: NoCloud provisioning, under BIOS and UEFI         | yes, 2 tests  |
 | `scripts/test-kernel-iso`      | boots another kernel against an existing ISO, for kernel debugging | no            |
+| `scripts/run-tests`            | a suite of the above from `conf/tests`, with a summary table       | its list      |
 
 ## The installer test
 
@@ -85,27 +86,32 @@ The Jenkins pipeline (`iso/Jenkinsfile` in
 the ISO and the cloud image from scratch every week, then runs two test
 branches in parallel on the build host:
 
-**Installer tests**, one VM at a time. `TESTS=full` (the weekly default)
-runs all 13; `TESTS=quick` only the first two.
+**Installer tests**, one VM at a time. The suites are in `conf/tests`,
+which the pipeline reads with `scripts/run-tests -l SUITE`: `TESTS=full`
+(the weekly default) runs all 17; `TESTS=smoke` only the first two.
 
-| Test            | Options             | Catches                                                                                            |
-|-----------------|---------------------|----------------------------------------------------------------------------------------------------|
-| `scsi-bios`     | (defaults)          | the basic BIOS install: grub2, express partitioning                                                |
-| `scsi-uefi`     | `-u`                | the basic UEFI install: ESP as /boot, systemd-boot                                                 |
-| `nvme-bios`     | `-n`                | NVMe partition names, grub2 on NVMe                                                                |
-| `nvme-uefi`     | `-n -u`             | the same with UEFI                                                                                 |
-| `raid1-bios`    | `-r 2`              | / on RAID1, grub2 on every member disk, md in the initramfs                                        |
-| `raid5-bios`    | `-r 3 -l 5`         | / on RAID5                                                                                         |
-| `raid1-uefi`    | `-r 2 -u`           | RAID1 root with the ESP outside the array                                                          |
-| `raid5-uefi`    | `-r 3 -l 5 -u`      | RAID5 root with UEFI                                                                               |
-| `raid1-bios-B`  | `-r 2 -B`           | the installer's check for missing BIOS boot partitions                                             |
-| `raid1-bios-x0` | `-r 2 -x 0`         | booting degraded without the first disk (grub2 on the second, the initramfs starting md0 degraded) |
-| `raid5-bios-x0` | `-r 3 -l 5 -x 0`    | the same for RAID5                                                                                 |
-| `raid1-uefi-x1` | `-r 2 -u -x 1`      | booting degraded under UEFI without the second disk                                                |
-| `raid5-uefi-x1` | `-r 3 -l 5 -u -x 1` | the same for RAID5                                                                                 |
+| Test             | Options             | Catches                                                                                            |
+|------------------|---------------------|----------------------------------------------------------------------------------------------------|
+| `scsi-bios`      | (defaults)          | the basic BIOS install: grub2, express partitioning                                                |
+| `scsi-uefi`      | `-u`                | the basic UEFI install: ESP as /boot, systemd-boot                                                 |
+| `nvme-bios`      | `-n`                | NVMe partition names, grub2 on NVMe                                                                |
+| `nvme-uefi`      | `-n -u`             | the same with UEFI                                                                                 |
+| `raid1-bios`     | `-r 2`              | / on RAID1, grub2 on every member disk, md in the initramfs                                        |
+| `raid5-bios`     | `-r 3 -l 5`         | / on RAID5                                                                                         |
+| `raid1-uefi`     | `-r 2 -u`           | RAID1 root with the ESP outside the array                                                          |
+| `raid5-uefi`     | `-r 3 -l 5 -u`      | RAID5 root with UEFI                                                                               |
+| `raid1-bios-B`   | `-r 2 -B`           | the installer's check for missing BIOS boot partitions                                             |
+| `raid1-bios-x0`  | `-r 2 -x 0`         | booting degraded without the first disk (grub2 on the second, the initramfs starting md0 degraded) |
+| `raid5-bios-x0`  | `-r 3 -l 5 -x 0`    | the same for RAID5                                                                                 |
+| `raid1-uefi-x1`  | `-r 2 -u -x 1`      | booting degraded under UEFI without the second disk                                                |
+| `raid5-uefi-x1`  | `-r 3 -l 5 -u -x 1` | the same for RAID5                                                                                 |
+| `xfs-bios`       | `-f xfs`            | / on xfs with no separate /boot: grub2 reads the kernels from xfs                                  |
+| `xfs-uefi`       | `-f xfs -u`         | the installer refusing to go on without a vfat /boot, then / on xfs with the ESP as /boot          |
+| `btrfs-bios`     | `-f btrfs`          | / on btrfs, grub2 reading the kernels from it                                                      |
+| `raid1-xfs-bios` | `-r 2 -f xfs`       | md0 formatted as xfs                                                                               |
 
 **Cloud image tests**: `cloudimage-bios` and `cloudimage-uefi`, in both
-`full` and `quick`.
+`full` and `smoke`.
 
 `TESTS=none` skips both branches. For an i686 build the UEFI tests and the
 cloud image tests are left out (a 32-bit kernel can't boot on 64-bit UEFI,
@@ -121,8 +127,8 @@ installer test's serial console log (`.log`).
 - **RAID1 under UEFI without the first disk** (`-r 2 -u -x 0`): only the
   first disk has an EFI system partition, so this fails today; see
   [known-issues.md](known-issues.md).
-- **Other root filesystems**: `test-install -f` checks xfs, btrfs, ext3 and
-  ext2, but the CI doesn't run it.
+- **ext3 and ext2 roots**: `test-install -f` can check them, but no suite
+  does.
 - **i686**: the pipeline can build and test it (`ISO_ARCH=i686`), but the
   weekly run is x86_64 only.
 - **The cloud image on Proxmox**: the CI boots it in plain QEMU, not as a
@@ -130,6 +136,44 @@ installer test's serial console log (`.log`).
 - Anything the tests don't drive: other boot loaders (lilo), LVM, LUKS,
   network or proxy settings in the installer, a non-default kernel, the
   live system itself beyond starting the installer.
+
+## Running the suites with make
+
+The make targets run a suite against the images this tree built; they
+never start a build.
+
+| Target                    | Runs                                                          |
+|---------------------------|---------------------------------------------------------------|
+| `make test-smoke`         | the `smoke` installer tests with QEMU/KVM here, one at a time |
+| `make test-full`          | the `full` installer tests the same way                       |
+| `make test-smoke-proxmox` | the `smoke` installer tests on a Proxmox VE node, over ssh    |
+| `make test-full-proxmox`  | the `full` installer tests the same way                       |
+
+`make test` is `make test-smoke`. Every target also runs the cloud image
+test (BIOS and UEFI, QEMU here) alongside, when there is a cloud image
+(`make cloudimage`; x86_64 only). For an i686 ISO the UEFI tests are left
+out. The results go to `test-results/` (emptied first): `NAME.out` for each
+test's output, `NAME.log` for an installer test's serial console, and
+`summary.txt`, the table that is also printed at the end. make fails when a
+test does.
+
+The `-proxmox` targets need the node in `conf/config`: `TEST_PVE_HOST`
+(`user@host`, root on the node) and, when test-install's defaults don't fit,
+`TEST_PVE_ISO_STORAGE`, `TEST_PVE_STORAGE`, `TEST_PVE_BRIDGE` and
+`TEST_PVE_VLAN` (`none` for no tag). They copy the test scripts to a
+temporary directory on the node, upload the ISO into the ISO storage unless
+the same file is there, run the tests there, copy the results back and
+remove the directory. `TEST_PVE_JOBS` (default 1) runs that many test VMs at
+once: each has 2 GB of memory and up to three disks. A failed test keeps
+its VM on the node.
+
+For one test or a few, call the runner directly; `scripts/run-tests -h`
+lists its options:
+
+```sh
+scripts/run-tests -t "raid5-uefi xfs-uefi" lunar-VERSION.iso
+scripts/run-tests -R root@NODE -j 4 -s full lunar-VERSION.iso
+```
 
 ## Running the tests by hand
 

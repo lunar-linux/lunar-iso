@@ -197,12 +197,24 @@ pick them up without a new stage2.
 
 ## Testing
 
+With an ISO built (and, for the cloud image test, `make cloudimage`):
+
+```sh
+make test-smoke           # 2 installer tests and the cloud image, QEMU/KVM here
+make test-full            # all 17 installer tests and the cloud image
+make test-full-proxmox    # the installer tests on a Proxmox VE node (TEST_PVE_* in conf/config)
+```
+
+The suites are listed in `conf/tests`; `make test` is `make test-smoke`.
+The results go to `test-results/`.
+
 | Script                         | What it tests                                                                            |
 |--------------------------------|------------------------------------------------------------------------------------------|
 | `scripts/test-cloudimage`      | boots the qcow2 in QEMU with a NoCloud seed and checks provisioning                      |
 | `scripts/test-install`         | runs the installer in a throwaway VM (QEMU/KVM here, or Proxmox VE) and boots the result |
 | `scripts/test-install-proxmox` | `test-install` on a Proxmox VE node (`-H proxmox`)                                       |
 | `scripts/test-kernel-iso`      | boots any kernel against an existing ISO in QEMU                                         |
+| `scripts/run-tests`            | runs a suite from `conf/tests` and prints a summary; the make targets above use it       |
 
 Each script explains its options in its header. [docs/testing.md](docs/testing.md)
 describes what the tests check, which ones the CI runs and what isn't

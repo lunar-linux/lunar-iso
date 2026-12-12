@@ -72,3 +72,18 @@ ISO_MERGED_USR = yes
 
 # Cloud image (make cloudimage)
 #CLOUDIMAGE_SIZE = 8G
+
+# Tests (make test-smoke, test-full, test-smoke-proxmox, test-full-proxmox;
+# docs/testing.md). The -proxmox targets run the installer tests on a
+# Proxmox VE node over ssh, as root there: the node, as user@host
+#TEST_PVE_HOST =
+# storage for the ISO images (the ISO is uploaded there), for the test VMs'
+# disks, the network bridge and its VLAN tag ("none" for no tag). Empty:
+# test-install's defaults (scripts/test-install -h)
+#TEST_PVE_ISO_STORAGE =
+#TEST_PVE_STORAGE =
+#TEST_PVE_BRIDGE =
+#TEST_PVE_VLAN =
+# how many test VMs run on the node at once (2 GB of memory each, a RAID5
+# test has three disks); default 1
+#TEST_PVE_JOBS =

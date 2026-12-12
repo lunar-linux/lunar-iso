@@ -9,3 +9,4 @@
 /conf/modules.all
 /moonbase-git/
 efiboot.img
+/test-results/
