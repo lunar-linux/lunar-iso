@@ -631,6 +631,25 @@ ROOTFSTYPE=$(echo "$OUT" | sed -n 's/^root: [^ ]* *//p')
 SWAP=$(echo "$OUT" | sed -n 's/^swap: //p')
 CMDLINE=$(echo "$OUT" | sed -n 's/^cmdline: //p')
 
+# What the timers would run within a week, run now: a new system must stay
+# "running" (alpha-8 went degraded within a day from timers preset-all had
+# enabled). Skips the timers whose service reboots or updates the system.
+PHASE="running the timers' services"
+TCHECKS='SKIP=" systemd-sysupdate-reboot.timer systemd-sysupdate-update.timer systemd-sysupdate.timer "
+for t in $(systemctl list-unit-files --type=timer --state=enabled --no-legend | cut -d" " -f1); do
+  case $SKIP in *" $t "*) echo "timer $t: skipped"; continue ;; esac
+  s=$(systemctl show -p Unit --value "$t")
+  timeout 600 systemctl start "$s" > /dev/null 2>&1
+  echo "timer $t: $s $(systemctl show -p Result --value "$s")"
+done
+echo "state after timers: $(systemctl is-system-running)"
+echo "failed units after timers: $(systemctl --failed --no-legend --plain | cut -d" " -f1 | xargs)"'
+TOUT=$($GUEST --timeout 900 -- bash -c "$TCHECKS" | json_out) ||
+  die "running the timers' services through the guest agent failed"
+echo "$TOUT" | sed 's/^/  /'
+TSTATE=$(echo "$TOUT" | sed -n 's/^state after timers: //p')
+TFAILED=$(echo "$TOUT" | sed -n 's/^failed units after timers: //p')
+
 be_shutdown
 
 # The installed system, not the ISO again: root on the disk the installer
@@ -656,6 +675,8 @@ case " $CMDLINE " in
   *" rd.live"*|*"root=live:"*) PROBLEMS+=("the kernel command line is a live boot: $CMDLINE") ;;
 esac
 [ "$STATE" = "running" ] || PROBLEMS+=("systemd is \"$STATE\", not \"running\"")
+[ "$STATE" != "running" ] || [ "$TSTATE" = "running" ] ||
+  PROBLEMS+=("systemd is \"$TSTATE\" after running the timers' services (failed: $TFAILED)")
 
 if [ ${#PROBLEMS[@]} -eq 0 ]; then
   RESULT=0

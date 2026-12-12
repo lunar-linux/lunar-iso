@@ -224,6 +224,8 @@ target_finish()
   cd "$TARGET" || return 1
   target_progress "Finishing up installation"
   chroot_run systemd-machine-id-setup >> $LOG 2>&1
+  # systemd's 80-lunar.preset decides what is on (wpa_supplicant and
+  # sshd.socket are not); target_enable_by_use adds what the system uses
   chroot_run systemctl preset-all >> $LOG 2>&1
   chroot_run systemctl set-default multi-user.target >> $LOG 2>&1
   echo -e "KEYMAP=$KEYMAP\nFONT=$CONSOLEFONT" > "$TARGET/etc/vconsole.conf"
@@ -257,10 +259,6 @@ LUNAR_ALIAS_SSL="openssl"
 LUNAR_ALIAS_OSSL="openssl"
 EOF
 
-  # Disable services (user can choose to enable them using services menu)
-  rm -f "$TARGET/etc/systemd/system/network.target.wants/wpa_supplicant.service"
-  rm -f "$TARGET/etc/systemd/system/sockets.target.wants/sshd.socket"
-
   # Without a network configured ("lnet", cloud-init), networkd manages no
   # link and wait-online would hold anything wanting network-online.target
   # until it times out and fails
@@ -277,6 +275,27 @@ EOF
   touch "$TARGET"/var/log/{btmp,utmp,wtmp,lastlog}
   chmod 0644 "$TARGET"/var/log/{utmp,wtmp,lastlog}
   chmod 0600 "$TARGET/var/log/btmp"
+}
+
+# Units that only systems with md arrays or xfs need: systemd's
+# 80-lunar.preset leaves them off, this enables them on the new system.
+# Runs once /etc/fstab and /etc/mdadm.conf are written. mdadm reports to
+# the journal (/etc/mdadm.conf.d/report-to-journal.conf, mdadm module).
+target_enable_by_use()
+{
+  local UNITS=""
+
+  if grep -qs "^ARRAY" "$TARGET/etc/mdadm.conf"; then
+    UNITS+=" mdmonitor-oneshot.timer mdcheck_start.timer mdcheck_continue.timer"
+  fi
+  if awk '!/^#/ && $3 == "xfs" { x = 1 } END { exit !x }' "$TARGET/etc/fstab"; then
+    UNITS+=" xfs_healer_start.service"
+    # xfs_scrub_all needs python's dbus module (python-dbus)
+    if chroot_run python3 -c "import dbus" 2> /dev/null; then
+      UNITS+=" xfs_scrub_all.timer"
+    fi
+  fi
+  [ -z "$UNITS" ] || chroot_run systemctl enable $UNITS
 }
 
 # target_install_kernel NAME - install the precompiled kernel NAME from
