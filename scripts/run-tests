@@ -1,13 +1,14 @@
 #!/bin/bash
 #
 # run-tests [options] ISO
+# run-tests -t "" -c IMAGE [options]
 # run-tests -l SUITE [-a ARCH]
 #
 # Runs a suite of installer tests from conf/tests with scripts/test-install
 # and, with -c, the cloud image test (scripts/test-cloudimage, BIOS and
 # UEFI) alongside, then prints a summary table. The make targets test-smoke,
-# test-full, test-smoke-proxmox and test-full-proxmox call this; see
-# docs/testing.md.
+# test-full, test-smoke-proxmox, test-full-proxmox and test-cloudimage call
+# this; see docs/testing.md.
 #
 # Each test writes RESULTS/NAME.out (its output) and, for the installer
 # tests, RESULTS/NAME.log (the serial console). The summary goes to
@@ -26,7 +27,8 @@
 #               and exit (lunar-ci's pipeline reads the lists with this)
 #   -s SUITE    the installer tests to run: smoke (default) or full
 #   -t NAMES    run these tests (names from conf/tests, space separated)
-#               instead of a suite; -t "" runs none
+#               instead of a suite; -t "" runs none (only the cloud image
+#               test then, and no ISO is needed)
 #   -a ARCH     the ISO's architecture: x86_64 (default) or i686. With
 #               i686 the UEFI tests (-u) are left out
 #   -c IMAGE    also test the cloud image IMAGE (qcow2) with QEMU here
@@ -121,15 +123,17 @@ if [ -n "$LIST" ]; then
   exit
 fi
 
-[ $# -eq 1 ] || usage 2
+[ $# -le 1 ] || usage 2
 ISO=$1
 if [ -n "$NAMES_SET" ]; then check_names; else check_suite "$SUITE"; fi
 mapfile -t TESTS < <(select_tests "$SUITE")
+[ -n "$ISO" ] || [ ${#TESTS[@]} -eq 0 ] || usage 2
 if [ -n "$IMAGE" ]; then
   [ -f "$IMAGE" ] || die "$IMAGE not found"
   IMAGE=$(readlink -f "$IMAGE")
 fi
 case $ISO in
+  '') ;;
   *:iso/*) [ "$HOST" = proxmox ] && [ -z "$REMOTE" ] || die "a volume id as ISO needs -H proxmox" ;;
   *) [ -f "$ISO" ] || die "$ISO not found" ;;
 esac

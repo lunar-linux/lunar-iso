@@ -203,6 +203,7 @@ With an ISO built (and, for the cloud image test, `make cloudimage`):
 make test-smoke           # 2 installer tests and the cloud image, QEMU/KVM here
 make test-full            # all 17 installer tests and the cloud image
 make test-full-proxmox    # the installer tests on a Proxmox VE node (TEST_PVE_* in conf/config)
+make test-cloudimage      # only the cloud image
 ```
 
 The suites are listed in `conf/tests`; `make test` is `make test-smoke`.

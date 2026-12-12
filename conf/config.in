@@ -73,9 +73,18 @@ ISO_MERGED_USR = yes
 # Cloud image (make cloudimage)
 #CLOUDIMAGE_SIZE = 8G
 
-# Tests (make test-smoke, test-full, test-smoke-proxmox, test-full-proxmox;
-# docs/testing.md). The -proxmox targets run the installer tests on a
-# Proxmox VE node over ssh, as root there: the node, as user@host
+# Tests (make test-smoke, test-full, test-smoke-proxmox, test-full-proxmox,
+# test-cloudimage; docs/testing.md). A change here also makes the next
+# "make iso" and "make cloudimage" rebuild the installer, ISO and cloud
+# image layers; the TEST_ settings can be given on the make command line or
+# in the environment instead.
+#
+# Test the cloud image alongside the installer tests: auto (when there is
+# one for x86_64; a warning when it is out of date), yes (it must be there
+# and up to date) or no; default auto
+#TEST_CLOUDIMAGE =
+# The -proxmox targets run the installer tests on a Proxmox VE node over
+# ssh, as root there: the node, as user@host
 #TEST_PVE_HOST =
 # storage for the ISO images (the ISO is uploaded there), for the test VMs'
 # disks, the network bridge and its VLAN tag ("none" for no tag). Empty:

@@ -148,14 +148,30 @@ never start a build.
 | `make test-full`          | the `full` installer tests the same way                       |
 | `make test-smoke-proxmox` | the `smoke` installer tests on a Proxmox VE node, over ssh    |
 | `make test-full-proxmox`  | the `full` installer tests the same way                       |
+| `make test-cloudimage`    | only the cloud image test                                     |
 
-`make test` is `make test-smoke`. Every target also runs the cloud image
-test (BIOS and UEFI, QEMU here) alongside, when there is a cloud image
-(`make cloudimage`; x86_64 only). For an i686 ISO the UEFI tests are left
-out. The results go to `test-results/` (emptied first): `NAME.out` for each
-test's output, `NAME.log` for an installer test's serial console, and
-`summary.txt`, the table that is also printed at the end. make fails when a
-test does.
+`make test` is `make test-smoke`. The installer test targets also run the
+cloud image test (BIOS and UEFI, QEMU here) alongside, as `TEST_CLOUDIMAGE`
+says:
+
+- `auto` (default): when there is a cloud image (`make cloudimage`; x86_64
+  only). If one of its inputs is newer, so that `make cloudimage` would
+  build it again, it is tested anyway, with a warning.
+- `yes`: it must be there and up to date, else the target fails before any
+  test runs.
+- `no`: never.
+
+`make test-cloudimage` tests only the cloud image; it fails when there is
+none and warns when it is out of date.
+
+For an i686 ISO the UEFI tests are left out. The results go to
+`test-results/` (emptied first): `NAME.out` for each test's output,
+`NAME.log` for an installer test's serial console, and `summary.txt`, the
+table that is also printed at the end. make fails when a test does.
+
+The `TEST_` settings can go in `conf/config` or on the make command line
+(`make test-full TEST_CLOUDIMAGE=yes`). A change to `conf/config` makes the
+next `make iso` rebuild the installer, ISO and cloud image layers.
 
 The `-proxmox` targets need the node in `conf/config`: `TEST_PVE_HOST`
 (`user@host`, root on the node) and, when test-install's defaults don't fit,
