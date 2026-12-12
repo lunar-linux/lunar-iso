@@ -6,6 +6,7 @@
 /spool/
 /cache/
 /conf/config
+/conf/tests.config
 /conf/modules.all
 /moonbase-git/
 efiboot.img

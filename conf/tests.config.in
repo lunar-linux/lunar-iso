@@ -1,0 +1,26 @@
+#
+# tests.config.in - settings for the test targets
+#
+# Copy this file to conf/tests.config and set what you need; without it the
+# defaults below apply. Used by make test-smoke, test-full,
+# test-smoke-proxmox, test-full-proxmox and test-cloudimage
+# (docs/testing.md). Nothing the build makes depends on this file, so a
+# change here rebuilds nothing. A setting on the make command line wins.
+#
+# Test the cloud image alongside the installer tests: auto (when there is
+# one for x86_64; a warning when it is out of date), yes (it must be there
+# and up to date) or no; default auto
+#TEST_CLOUDIMAGE =
+# The -proxmox targets run the installer tests on a Proxmox VE node over
+# ssh, as root there: the node, as user@host
+#TEST_PVE_HOST =
+# storage for the ISO images (the ISO is uploaded there), for the test VMs'
+# disks, the network bridge and its VLAN tag ("none" for no tag). Empty:
+# test-install's defaults (scripts/test-install -h)
+#TEST_PVE_ISO_STORAGE =
+#TEST_PVE_STORAGE =
+#TEST_PVE_BRIDGE =
+#TEST_PVE_VLAN =
+# how many test VMs run on the node at once (2 GB of memory each, a RAID5
+# test has three disks); default 1
+#TEST_PVE_JOBS =

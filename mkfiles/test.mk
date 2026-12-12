@@ -12,14 +12,17 @@
 # The installer test targets also test the cloud image (BIOS and UEFI, QEMU
 # here) alongside, as TEST_CLOUDIMAGE says. The results go to test-results/,
 # emptied first.
+#
+# The TEST_ settings are in conf/tests.config (from conf/tests.config.in),
+# which no build target depends on
+
+-include $(ISO_SOURCE)/conf/tests.config
 
 TEST_ISO = $(ISO_SOURCE)/lunar-$(ISO_VERSION).iso
 TEST_IMAGE = $(ISO_SOURCE)/lunar-$(ISO_VERSION).qcow2
 TEST_RESULTS = $(ISO_SOURCE)/test-results
 TEST_RUN = $(ISO_SOURCE)/scripts/run-tests -a $(ISO_ARCH) -o $(TEST_RESULTS)
 
-TEST_CLOUDIMAGE ?= auto
-TEST_PVE_JOBS ?= 1
 TEST_PVE_OPTS = $(strip $(if $(TEST_PVE_STORAGE),-s $(TEST_PVE_STORAGE)) \
 	$(if $(TEST_PVE_BRIDGE),-b $(TEST_PVE_BRIDGE)) \
 	$(if $(TEST_PVE_VLAN),-v $(TEST_PVE_VLAN)))
@@ -31,7 +34,7 @@ TEST_PVE_OPTS = $(strip $(if $(TEST_PVE_STORAGE),-s $(TEST_PVE_STORAGE)) \
 # newer, so "make cloudimage" would build it again
 TEST_CLOUD_NEWER = $$(find $(wildcard $(CLOUDIMAGE_INPUTS)) -maxdepth 0 -newer $(TEST_IMAGE) 2> /dev/null | head -n 1)
 TEST_CLOUD_SELECT = \
-	mode=$(or $(1),$(TEST_CLOUDIMAGE)); \
+	mode=$(or $(1),$(TEST_CLOUDIMAGE),auto); \
 	case $$mode in (auto|yes|no) ;; (*) echo "TEST_CLOUDIMAGE must be auto, yes or no, not $$mode" >&2; exit 2 ;; esac; \
 	[ $$mode != no ] || exit 0; \
 	if [ $(ISO_ARCH) != x86_64 ]; then why="the cloud image is x86_64 only"; \
@@ -58,10 +61,10 @@ test-smoke test-full:
 		$(TEST_RUN) -s $(@:test-%=%) $$cloud $(TEST_ISO)
 
 test-smoke-proxmox test-full-proxmox:
-	@[ -n "$(TEST_PVE_HOST)" ] || { echo "Set TEST_PVE_HOST (and the other TEST_PVE_ settings) in conf/config"; exit 2; }
+	@[ -n "$(TEST_PVE_HOST)" ] || { echo "Set TEST_PVE_HOST (and the other TEST_PVE_ settings) in conf/tests.config (from conf/tests.config.in)"; exit 2; }
 	@$(TEST_NEED_ISO)
 	@cloud=$$($(TEST_CLOUD_SELECT)) && \
-		$(TEST_RUN) -s $(@:test-%-proxmox=%) -R '$(TEST_PVE_HOST)' -j $(TEST_PVE_JOBS) \
+		$(TEST_RUN) -s $(@:test-%-proxmox=%) -R '$(TEST_PVE_HOST)' -j $(or $(TEST_PVE_JOBS),1) \
 		$(if $(TEST_PVE_ISO_STORAGE),-S '$(TEST_PVE_ISO_STORAGE)') \
 		$(if $(TEST_PVE_OPTS),-e '$(TEST_PVE_OPTS)') $$cloud $(TEST_ISO)
 

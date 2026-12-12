@@ -169,11 +169,14 @@ For an i686 ISO the UEFI tests are left out. The results go to
 `NAME.log` for an installer test's serial console, and `summary.txt`, the
 table that is also printed at the end. make fails when a test does.
 
-The `TEST_` settings can go in `conf/config` or on the make command line
-(`make test-full TEST_CLOUDIMAGE=yes`). A change to `conf/config` makes the
-next `make iso` rebuild the installer, ISO and cloud image layers.
+The `TEST_` settings go in `conf/tests.config` (copy
+`conf/tests.config.in`), or on the make command line
+(`make test-full TEST_CLOUDIMAGE=yes`), which wins. They are kept out of
+`conf/config` because the installer, ISO and cloud image layers depend on
+that file: a change there rebuilds them, a change in `conf/tests.config`
+rebuilds nothing.
 
-The `-proxmox` targets need the node in `conf/config`: `TEST_PVE_HOST`
+The `-proxmox` targets need the node in `conf/tests.config`: `TEST_PVE_HOST`
 (`user@host`, root on the node) and, when test-install's defaults don't fit,
 `TEST_PVE_ISO_STORAGE`, `TEST_PVE_STORAGE`, `TEST_PVE_BRIDGE` and
 `TEST_PVE_VLAN` (`none` for no tag). They copy the test scripts to a
