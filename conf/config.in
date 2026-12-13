@@ -44,6 +44,14 @@ BOOTSTRAP_CROSS_TARGET =
 # where to fetch moonbase metadata from
 MOONBASE_URL = https://www.lunar-linux.org/lunar
 
+# a directory that keeps the downloaded sources between builds (make clean
+# empties spool/). A source is taken from it when it matches its module's
+# checksum (SOURCEn_VFY), else downloaded; every download that matches is
+# added. Sources without a checksum are always downloaded. Files no build
+# has used for ISO_SOURCE_CACHE_DAYS days are removed
+# ISO_SOURCE_CACHE = /var/cache/lunar-iso/sources
+# ISO_SOURCE_CACHE_DAYS = 60
+
 # this concatenates the full name
 ISO_CNAME = $(ISO_VERSION) ($(ISO_CODENAME) - $(ISO_DATE))
 
