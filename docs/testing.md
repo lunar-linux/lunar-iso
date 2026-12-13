@@ -16,7 +16,7 @@ test covers yet. Each script's header lists all of its options.
 `scripts/test-install ISO` drives the interactive installer the way a user
 would, over the serial console, and checks the installed system:
 
-1. Creates a throwaway VM (2 GB, 2 cores, 16 GB disks by default) and boots
+1. Creates a throwaway VM (2 GB, 2 cores, 10 GB disks by default) and boots
    the ISO.
 2. Steps through lunar-install: disk selection, partitioning (express, or
    prepared through the guest agent for RAID and `-f`), filesystems, swap,
