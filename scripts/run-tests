@@ -25,7 +25,7 @@
 # Options:
 #   -l SUITE    print the tests of SUITE, one "NAME<TAB>OPTIONS" per line,
 #               and exit (lunar-ci's pipeline reads the lists with this)
-#   -s SUITE    the installer tests to run: smoke (default) or full
+#   -s SUITE    the installer tests to run: smoke (default), pr or full
 #   -t NAMES    run these tests (names from conf/tests, space separated)
 #               instead of a suite; -t "" runs none (only the cloud image
 #               test then, and no ISO is needed)

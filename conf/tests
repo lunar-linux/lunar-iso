@@ -6,30 +6,34 @@
 # does lunar-ci's ISO pipeline: "scripts/run-tests -l SUITE" lists a suite.
 #
 #   smoke   a quick check that the ISO installs and boots, BIOS and UEFI
+#   pr      what the moonbase PR builds (lunar-ci) need: every disk, RAID
+#           level and filesystem installs and boots, without the degraded
+#           and broken-boot RAID tests, which the full suite of the weekly
+#           build covers
 #   full    every test, about an hour and a half one at a time
 #
 # Tests with -u (UEFI) are skipped for i686 ISOs: a 32-bit kernel can't boot
 # on 64-bit UEFI.
 #
-# name            suites        test-install options
-scsi-bios         smoke,full
-scsi-uefi         smoke,full    -u
-nvme-bios         full          -n
-nvme-uefi         full          -n -u
-raid1-bios        full          -r 2
-raid5-bios        full          -r 3 -l 5
-raid1-uefi        full          -r 2 -u
-raid5-uefi        full          -r 3 -l 5 -u
-raid1-bios-B      full          -r 2 -B
+# name            suites          test-install options
+scsi-bios         smoke,pr,full
+scsi-uefi         smoke,pr,full   -u
+nvme-bios         pr,full         -n
+nvme-uefi         pr,full         -n -u
+raid1-bios        pr,full         -r 2
+raid5-bios        pr,full         -r 3 -l 5
+raid1-uefi        pr,full         -r 2 -u
+raid5-uefi        pr,full         -r 3 -l 5 -u
+raid1-bios-B      full            -r 2 -B
 # degraded: boot again without a member disk. Not raid1-uefi-x0: only the
 # first disk's ESP is used (docs/known-issues.md), so it fails until that
 # is fixed
-raid1-bios-x0     full          -r 2 -x 0
-raid5-bios-x0     full          -r 3 -l 5 -x 0
-raid1-uefi-x1     full          -r 2 -u -x 1
-raid5-uefi-x1     full          -r 3 -l 5 -u -x 1
+raid1-bios-x0     full            -r 2 -x 0
+raid5-bios-x0     full            -r 3 -l 5 -x 0
+raid1-uefi-x1     full            -r 2 -u -x 1
+raid5-uefi-x1     full            -r 3 -l 5 -u -x 1
 # / on another filesystem, with no separate /boot
-xfs-bios          full          -f xfs
-xfs-uefi          full          -f xfs -u
-btrfs-bios        full          -f btrfs
-raid1-xfs-bios    full          -r 2 -f xfs
+xfs-bios          pr,full         -f xfs
+xfs-uefi          pr,full         -f xfs -u
+btrfs-bios        pr,full         -f btrfs
+raid1-xfs-bios    pr,full         -r 2 -f xfs
