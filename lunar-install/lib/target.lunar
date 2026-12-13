@@ -295,19 +295,21 @@ EOF
 # the journal (/etc/mdadm.conf.d/report-to-journal.conf, mdadm module).
 target_enable_by_use()
 {
-  local UNITS=""
+  # an array: the installer's IFS (config.sh) doesn't split on spaces
+  local UNITS=()
 
   if grep -qs "^ARRAY" "$TARGET/etc/mdadm.conf"; then
-    UNITS+=" mdmonitor-oneshot.timer mdcheck_start.timer mdcheck_continue.timer"
+    UNITS+=(mdmonitor-oneshot.timer mdcheck_start.timer mdcheck_continue.timer)
   fi
   if awk '!/^#/ && $3 == "xfs" { x = 1 } END { exit !x }' "$TARGET/etc/fstab"; then
-    UNITS+=" xfs_healer_start.service"
-    # xfs_scrub_all needs python's dbus module (python-dbus)
-    if chroot_run python3 -c "import dbus" 2> /dev/null; then
-      UNITS+=" xfs_scrub_all.timer"
+    UNITS+=(xfs_healer_start.service)
+    # xfs_scrub_all needs python's dbus module (python-dbus). Not probed
+    # with chroot_run: its error prompt would stop the install
+    if grep -qs "^python-dbus:" "$TARGET/var/state/lunar/packages"; then
+      UNITS+=(xfs_scrub_all.timer)
     fi
   fi
-  [ -z "$UNITS" ] || chroot_run systemctl enable $UNITS
+  [ ${#UNITS[@]} -eq 0 ] || chroot_run systemctl enable "${UNITS[@]}"
 }
 
 # target_install_kernel NAME - install the precompiled kernel NAME from
