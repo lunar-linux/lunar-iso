@@ -39,7 +39,8 @@
 #               -v "" or -v none for none)
 #   -m MB       memory (default: 2048)
 #   -c N        cores (default: 2)
-#   -d GB       disk size (default: 16)
+#   -d GB       disk size (default: 10; an install with the default 4 GB
+#               swap file takes about 7)
 #   -u          boot with UEFI (OVMF, q35) and install systemd-boot;
 #               x86_64 ISOs only. Default: BIOS (SeaBIOS) and grub2
 #   -n          install to an NVMe disk (QEMU nvme device; with proxmox it
@@ -96,7 +97,7 @@
 set -o pipefail
 
 HOST=qemu VMID='' WORK='' DISK_STORAGE=local-lvm ISO_STORAGE=local BRIDGE=vmbr0 VLAN=210 MEM=2048 CORES=2
-DISK_GB=16 UEFI='' NVME='' ROOTFS='' RAID='' LEVEL=1 DEGRADE='' BREAKBOOT='' PASSWORD=lunar-test TRANSFER_MIN=60 TOTAL_MIN=45 KEEP='' LOG=''
+DISK_GB=10 UEFI='' NVME='' ROOTFS='' RAID='' LEVEL=1 DEGRADE='' BREAKBOOT='' PASSWORD=lunar-test TRANSFER_MIN=60 TOTAL_MIN=45 KEEP='' LOG=''
 
 usage() { sed -n '3,/^set -o/p' "$0" | sed -e '/^set -o/d' -e 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
