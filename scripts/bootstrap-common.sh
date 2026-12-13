@@ -79,22 +79,90 @@ fetch_url()
   fi
 }
 
-# download_file DEST URL...
-# Try each URL in order and keep the first one that downloads.
+# source_matches FILE VFY
+# Whether FILE matches every checksum in VFY: lunar's SOURCEn_VFY values
+# (md5:, sha1:, sha256: or sha512: and the hex digest), separated by
+# spaces. A type sha*sum/md5sum can't check is no match.
+source_matches()
+{
+  local file="$1" vfy sum
+
+  for vfy in $2; do
+    case "${vfy%%:*}" in
+      md5|sha1|sha256|sha512) ;;
+      *) return 1 ;;
+    esac
+    sum="$("${vfy%%:*}sum" "$file" | cut -d ' ' -f 1)" || return 1
+    [ "$sum" = "${vfy#*:}" ] || return 1
+  done
+}
+
+# source_cache_add FILE VFY
+# Keep a copy of the downloaded FILE in $ISO_SOURCE_CACHE, if it matches
+# its checksums: a later build takes it from there.
+source_cache_add()
+{
+  local name="${1##*/}"
+
+  [ -n "${ISO_SOURCE_CACHE:-}" ] && [ "$2" != "-" ] || return 0
+  if ! source_matches "$1" "$2"; then
+    bootstrap_log "WARNING: $name doesn't match its checksum, not added to the source cache"
+    return 0
+  fi
+  mkdir -p "$ISO_SOURCE_CACHE"
+  cp "$1" "$ISO_SOURCE_CACHE/.$name.tmp" &&
+    mv "$ISO_SOURCE_CACHE/.$name.tmp" "$ISO_SOURCE_CACHE/$name"
+}
+
+# source_cache_prune
+# Remove the files of $ISO_SOURCE_CACHE that no build has taken or added
+# for $ISO_SOURCE_CACHE_DAYS days (60 by default): taking a file touches it.
+source_cache_prune()
+{
+  local days="${ISO_SOURCE_CACHE_DAYS:-60}"
+
+  [ -n "${ISO_SOURCE_CACHE:-}" ] && [ -d "$ISO_SOURCE_CACHE" ] || return 0
+  if ! [[ "$days" =~ ^[0-9]+$ ]]; then
+    echo "[bootstrap] ERROR: ISO_SOURCE_CACHE_DAYS must be a number of days, not '$days'" >&2
+    return 1
+  fi
+  find "$ISO_SOURCE_CACHE" -maxdepth 1 -type f -mtime +"$days" -print -delete |
+    sed 's|^.*/|[bootstrap] Source cache: removed unused |'
+}
+
+# download_file DEST VFY URL...
+# Take DEST from $ISO_SOURCE_CACHE when a copy there matches VFY (its
+# checksums, "-" for none; see source_matches), else try each URL in order
+# and keep the first one that downloads.
 download_file()
 {
   local dest="$1"
-  local url
-  shift
+  local vfy="$2"
+  local name="${1##*/}"
+  local url cached
+  shift 2
 
   if [ -f "$dest" ]; then
     return 0
   fi
 
   mkdir -p "$(dirname "$dest")"
+  if [ -n "${ISO_SOURCE_CACHE:-}" ] && [ "$vfy" != "-" ] && [ -f "$ISO_SOURCE_CACHE/$name" ]; then
+    cached="$ISO_SOURCE_CACHE/$name"
+    if source_matches "$cached" "$vfy"; then
+      cp "$cached" "$dest.tmp" && mv "$dest.tmp" "$dest"
+      touch "$cached"
+      bootstrap_log "From the source cache: $name"
+      return 0
+    fi
+    # a re-rolled file, or a damaged copy: download it again
+    bootstrap_log "Source cache: $name doesn't match its checksum, downloading it"
+    rm -f "$cached"
+  fi
   for url in "$@"; do
     if fetch_url "$url" "$dest.tmp"; then
       mv "$dest.tmp" "$dest"
+      source_cache_add "$dest" "$vfy"
       return 0
     fi
     rm -f "$dest.tmp"
@@ -233,10 +301,11 @@ EOF
       printf '%s\n' "$deps_snippet"
       printf '%s\n' 'declare -p __module_depends 2>/dev/null || true'
       printf '%s\n' 'declare -p VERSION 2>/dev/null || true'
-      # SOURCE, SOURCEn, their _URL/_URL_FULL mirror lists and SOURCE_DIRECTORY
+      # SOURCE, SOURCEn, their _URL/_URL_FULL mirror lists, their _VFY
+      # checksums and SOURCE_DIRECTORY
       cat <<'EOF'
 for __var in $(compgen -v SOURCE); do
-  if [[ "$__var" =~ ^SOURCE[0-9]*(_URL|_URL_FULL)?$ || "$__var" == SOURCE_DIRECTORY ]]; then
+  if [[ "$__var" =~ ^SOURCE[0-9]*(_URL|_URL_FULL|_VFY)?$ || "$__var" == SOURCE_DIRECTORY ]]; then
     declare -p "$__var"
   fi
 done
@@ -308,7 +377,9 @@ resolve_source_url()
   esac
 }
 
-# One line per source: NAME<TAB>URL<TAB>URL...
+# One line per source: NAME<TAB>VFY<TAB>URL<TAB>URL...
+# VFY is the source's checksums (SOURCEn_VFY, separated by spaces), or "-"
+# without any: a tab-separated read would drop an empty field.
 # Follows lunar's download_module(): SOURCE, SOURCE2, ... up to the first
 # unset one. SOURCEn_URL[] lists alternative mirrors for that one file,
 # tried in order; SOURCEn_URL_FULL[] is used when there is no SOURCEn_URL.
@@ -317,7 +388,7 @@ resolve_source_url()
 module_source_entries()
 {
   local module="$1"
-  local n var name url
+  local n var name url vfy
   local -a urls
 
   load_module_metadata "$module"
@@ -345,7 +416,9 @@ module_source_entries()
       urls+=("$BOOTSTRAP_LRESORT_URL/$name")
     fi
 
-    printf '%s' "$name"
+    vfy="$(_var_values "${var}_VFY" | tr '\n' ' ')"
+    vfy="${vfy% }"
+    printf '%s\t%s' "$name" "${vfy:--}"
     if [ "${#urls[@]}" -gt 0 ]; then
       printf '\t%s' "${urls[@]}"
     fi

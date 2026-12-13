@@ -134,7 +134,7 @@ Created by the build, ignored by git:
 
 | Path      | What it is                                                                   |
 |-----------|------------------------------------------------------------------------------|
-| `spool/`  | downloaded sources and `moonbase.tar.bz2`                                    |
+| `spool/`  | downloaded sources and `moonbase.tar.bz2` (`ISO_SOURCE_CACHE` keeps them)    |
 | `cache/`  | stage1 package caches; logs and the cloud image work dir                     |
 | `BUILD/`  | the build root                                                               |
 | `stamps/` | markers for the steps that don't produce a single file                       |

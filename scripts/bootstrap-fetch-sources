@@ -52,12 +52,15 @@ for module in "${modules[@]}"; do
   for entry in "${entries[@]}"; do
     IFS=$'\t' read -r -a fields <<< "$entry"
     source_name="${fields[0]:-}"
-    urls=("${fields[@]:1}")
+    vfy="${fields[1]:--}"
+    urls=("${fields[@]:2}")
     if [ -z "$source_name" ] || [ "${#urls[@]}" -eq 0 ]; then
       echo "[bootstrap] ERROR: $module has unresolved source metadata for ${source_name:-<unknown>}" >&2
       exit 1
     fi
     bootstrap_log "Downloading $module -> $source_name"
-    download_file "$ISO_SOURCE/spool/$source_name" "${urls[@]}"
+    download_file "$ISO_SOURCE/spool/$source_name" "$vfy" "${urls[@]}"
   done
 done
+
+source_cache_prune
