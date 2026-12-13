@@ -289,13 +289,16 @@ def drive(sock_path, log_path, phase):
             print("driver: the boot loader retry worked", flush=True)
             t.send('F'); t.send(ENTER)
             t.expect('Step 8 of 8', 60)
-        t.send('R'); t.send(ENTER)          # root password
+        # finish without a root password: the installer must ask for one
+        # (root is locked otherwise) before it offers to reboot
+        t.send('Z'); t.send(ENTER)
+        t.expect('root account has no password', 60, ('Reboot now?', 'No boot loader is installed'))
+        print("driver: leaving asked for the missing root password", flush=True)
+        t.send(ENTER)
         t.expect('New Password', 60)
         t.send(password + ENTER)
         t.expect('Verify Password', 60)
         t.send(password + ENTER)
-        t.expect('Step 8 of 8', 60, fails)
-        t.send('Z'); t.send(ENTER)          # finished
         t.expect('Reboot now?', 60, ('No boot loader is installed',))
         t.send('y')                         # the default is no
         print("driver: installation done, rebooting", flush=True)

@@ -72,6 +72,12 @@ goodbye()
       ! confirm "No boot loader is installed: the new system will not boot. Leave the installer anyway?" "--defaultno"; then
     return
   fi
+  # root is locked until it gets a password: don't leave an installed
+  # system nobody can log in to
+  if [ -f "$TARGET/etc/shadow" ] && ! root_password_set; then
+    msgbox "The root account has no password yet, so nobody could log in to the new system. Set one now."
+    set_user_password root || return
+  fi
   PROMPT="Reboot now?"
   if confirm "$PROMPT" "--defaultno"; then
     kill `jobs -p` &> /dev/null

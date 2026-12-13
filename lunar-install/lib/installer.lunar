@@ -89,7 +89,7 @@ you've rebooted into your new system."
     K_OK="\\Z1"
 
     R_LABEL="Set root password"
-    R_HELP="Set root password needed to access this system (the default password is empty)"
+    R_HELP="Set the root password (required: root cannot log in until it has one)"
     R_OK="\\Z1"
     U_LABEL="Setup user accounts"
     U_HELP="Create, edit, delete users and group accounts on the system (\"luser\" after reboot)"
