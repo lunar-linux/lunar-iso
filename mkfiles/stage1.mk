@@ -54,6 +54,7 @@ $(ISO_STAMPS)/.stage1: stage1-toolchain
 stage1-build: $(ISO_STAMPS)/.stage1
 
 
+ifeq ($(STAGE1_CACHE),)
 # replace the cache with the new build cache
 $(ISO_SOURCE)/cache/.stage1: stage1-build
 	@echo stage1-cache
@@ -61,5 +62,19 @@ $(ISO_SOURCE)/cache/.stage1: stage1-build
 	@cp -r $(ISO_TARGET)/var/cache/lunar $(ISO_SOURCE)/cache
 	@grep $(patsubst %,-e^%:,$(STAGE1_MODULES)) $(ISO_TARGET)/var/state/lunar/packages | cat > $(ISO_SOURCE)/cache/packages
 	@touch $@
+else
+# STAGE1_CACHE=DIR: no bootstrap and no stage1; stage2 starts from DIR, a
+# copy of cache/ after an earlier stage1 (its packages list included). The
+# caller makes sure DIR matches the moonbase and this checkout: lunar-ci
+# reuses one for builds whose stage1 modules are unchanged. Pass it to every
+# make of that build, or a later one rebuilds stage1. The download comes
+# first: it fills BUILD (moonbase, sources) that stage2-target then replaces
+$(ISO_SOURCE)/cache/.stage1: download
+	@echo "stage1-cache: from $(STAGE1_CACHE)"
+	@[ -f $(STAGE1_CACHE)/packages ] || { echo "ERROR: $(STAGE1_CACHE) has no stage1 packages list" >&2; exit 1; }
+	@rm -rf $(ISO_SOURCE)/cache
+	@cp -a $(STAGE1_CACHE) $(ISO_SOURCE)/cache
+	@touch $@
+endif
 
 stage1-cache: $(ISO_SOURCE)/cache/.stage1

@@ -252,6 +252,27 @@ do.
 | `make clean-iso`    | remove `ISO/`, the ISO and `efiboot.img`; keep `BUILD/`     |
 | `make clean`        | as today, plus `ISO/`                                       |
 
+### 3.9 Starting from a saved stage1
+
+Stage2 starts from `cache/`: the stage1 package caches and their `packages`
+list. `stage2-target` wipes `BUILD/` and unpacks them. A copy of `cache/`
+taken after stage1 can therefore start a later build at stage2:
+
+```sh
+make clean && make moonbase-git
+make iso STAGE1_CACHE=/path/to/saved-cache
+```
+
+With `STAGE1_CACHE` set, `cache/.stage1` is a copy of that directory, made
+after `download` (which sets `BUILD/` up for the source download), and
+bootstrap and stage1 don't run. Pass the variable to every `make` of that
+build: without it, `cache/.stage1` depends on `stage1-build` again and the
+next `make` builds bootstrap and stage1 after all.
+
+Nothing checks that the saved stage1 matches. The caller has to: lunar-ci
+reuses one only for a build whose stage1 modules (their moonbase
+directories), `aliases` and lunar-iso checkout are unchanged.
+
 ## 4. Existing trees
 
 - `/usr/src/lunar-iso` on .200 (x86_64, built 2 Dec): its `BUILD` has already
