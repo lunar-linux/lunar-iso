@@ -88,7 +88,11 @@ branches in parallel on the build host:
 
 **Installer tests**, one VM at a time. The suites are in `conf/tests`,
 which the pipeline reads with `scripts/run-tests -l SUITE`: `TESTS=full`
-(the weekly default) runs all 17; `TESTS=smoke` only the first two.
+(the weekly default) runs all 17; `TESTS=smoke` only the first two;
+`TESTS=pr` (the default of the moonbase PR builds) the 12 that install and
+boot every disk type, RAID level and filesystem, without the degraded and
+broken-boot RAID tests (`raid1-bios-B` and the four `-x` tests), which the
+weekly build covers.
 
 | Test             | Options             | Catches                                                                                            |
 |------------------|---------------------|----------------------------------------------------------------------------------------------------|
@@ -110,8 +114,8 @@ which the pipeline reads with `scripts/run-tests -l SUITE`: `TESTS=full`
 | `btrfs-bios`     | `-f btrfs`          | / on btrfs, grub2 reading the kernels from it                                                      |
 | `raid1-xfs-bios` | `-r 2 -f xfs`       | md0 formatted as xfs                                                                               |
 
-**Cloud image tests**: `cloudimage-bios` and `cloudimage-uefi`, in both
-`full` and `smoke`.
+**Cloud image tests**: `cloudimage-bios` and `cloudimage-uefi`, in every
+suite.
 
 `TESTS=none` skips both branches. For an i686 build the UEFI tests and the
 cloud image tests are left out (a 32-bit kernel can't boot on 64-bit UEFI,
@@ -145,8 +149,10 @@ never start a build.
 | Target                    | Runs                                                          |
 |---------------------------|---------------------------------------------------------------|
 | `make test-smoke`         | the `smoke` installer tests with QEMU/KVM here, one at a time |
+| `make test-pr`            | the `pr` installer tests the same way                         |
 | `make test-full`          | the `full` installer tests the same way                       |
 | `make test-smoke-proxmox` | the `smoke` installer tests on a Proxmox VE node, over ssh    |
+| `make test-pr-proxmox`    | the `pr` installer tests the same way                         |
 | `make test-full-proxmox`  | the `full` installer tests the same way                       |
 | `make test-cloudimage`    | only the cloud image test                                     |
 

@@ -1,12 +1,12 @@
-.PHONY: test test-smoke test-full test-smoke-proxmox test-full-proxmox test-cloudimage
+.PHONY: test test-smoke test-pr test-full test-smoke-proxmox test-pr-proxmox test-full-proxmox test-cloudimage
 
 # The tests of the images built here (docs/testing.md); they never start a
 # build. The suites are in conf/tests, scripts/run-tests runs them:
 #
-#   test-smoke, test-full                  installer tests with QEMU/KVM here,
+#   test-smoke, test-pr, test-full         installer tests with QEMU/KVM here,
 #                                          one at a time
-#   test-smoke-proxmox, test-full-proxmox  installer tests on the Proxmox VE
-#                                          node TEST_PVE_HOST, over ssh
+#   test-smoke-proxmox, test-pr-proxmox,   installer tests on the Proxmox VE
+#   test-full-proxmox                      node TEST_PVE_HOST, over ssh
 #   test-cloudimage                        only the cloud image test
 #
 # The installer test targets also test the cloud image (BIOS and UEFI, QEMU
@@ -55,12 +55,12 @@ TEST_NEED_ISO = [ -f $(TEST_ISO) ] || { echo "No $(TEST_ISO): run make iso first
 
 test: test-smoke
 
-test-smoke test-full:
+test-smoke test-pr test-full:
 	@$(TEST_NEED_ISO)
 	@cloud=$$($(TEST_CLOUD_SELECT)) && \
 		$(TEST_RUN) -s $(@:test-%=%) $$cloud $(TEST_ISO)
 
-test-smoke-proxmox test-full-proxmox:
+test-smoke-proxmox test-pr-proxmox test-full-proxmox:
 	@[ -n "$(TEST_PVE_HOST)" ] || { echo "Set TEST_PVE_HOST (and the other TEST_PVE_ settings) in conf/tests.config (from conf/tests.config.in)"; exit 2; }
 	@$(TEST_NEED_ISO)
 	@cloud=$$($(TEST_CLOUD_SELECT)) && \
