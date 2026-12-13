@@ -42,6 +42,7 @@ endif
 	@ln -sf ../run/lock $(ISO_TARGET)/var/lock
 	@ln -sf ../run $(ISO_TARGET)/var/run
 	@cp -r $(ISO_SOURCE)/template/etc $(ISO_TARGET)
+	@chmod 0600 $(ISO_TARGET)/etc/shadow
 	@cp -r $(ISO_SOURCE)/template/var $(ISO_TARGET)
 	@[ ! -d $(ISO_SOURCE)/template/usr ] || cp -r $(ISO_SOURCE)/template/usr $(ISO_TARGET)
 	@echo MAKES=$(ISO_MAKES) > $(ISO_TARGET)/etc/lunar/local/optimizations.GNU_MAKE

@@ -316,6 +316,12 @@ def drive(sock_path, log_path, phase):
         t.expect(['LOGINOK', 'Login incorrect'], 60)
         if 'Login incorrect' in t.text[max(0, t.pos - 20):t.pos]:
             sys.exit("driver: root login failed")
+        # password hashes and root's home must not be readable by others
+        t.send("[ $(stat -c %a /etc/shadow) = 600 ] && [ $(stat -c %a /root) = 700 ]"
+               " && echo PERMS''OK || { stat -c '%a %n' /etc/shadow /root; echo PERMS''BAD; }" + ENTER)
+        if t.expect(['PERMSOK', 'PERMSBAD'], 60) == 'PERMSBAD':
+            sys.exit("driver: /etc/shadow or /root has the wrong mode")
+        print("driver: /etc/shadow is 0600 and /root 0700", flush=True)
         if env.get('RAID'):
             # the array as root sees it, into the serial log
             t.send("cat /proc/mdstat; mdadm --detail /dev/md0; echo MD''DONE" + ENTER)

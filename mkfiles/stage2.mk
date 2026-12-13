@@ -44,6 +44,7 @@ ifeq ($(ISO_ARCH),i686)
 endif
 endif
 	@cp -r $(ISO_SOURCE)/template/etc $(ISO_TARGET)
+	@chmod 0600 $(ISO_TARGET)/etc/shadow
 	@cp -r $(ISO_SOURCE)/template/var $(ISO_TARGET)
 	@[ ! -d $(ISO_SOURCE)/template/usr ] || cp -r $(ISO_SOURCE)/template/usr $(ISO_TARGET)
 	@cp $(ISO_SOURCE)/kernels/conf/generic.$(ISO_ARCH) $(ISO_TARGET)/etc/lunar/local/.config.current

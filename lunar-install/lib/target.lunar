@@ -136,6 +136,16 @@ target_base_dirs()
   chmod 1777 tmp var/tmp
 }
 
+# Packages carry their own modes for /root and /etc/shadow (fhs, the
+# aaa_base snapshot of the build root): put the safe ones back after
+# every unpack.
+target_fix_modes()
+{
+  chmod 0700 "$TARGET/root" 2> /dev/null
+  chmod 0600 "$TARGET"/etc/shadow{,-} 2> /dev/null
+  return 0
+}
+
 # target_install_package MODULE - unpack one cached package and register it
 target_install_package()
 {
@@ -151,6 +161,7 @@ target_install_package()
   fi
   cp "$CACHE_DIR"/"$MOD-$VER"-*.tar.xz "$TARGET/var/cache/lunar/" || return 1
   ( cd "$TARGET" && tar xJf "$TARGET"/var/cache/lunar/"$MOD-$VER"-*.tar.xz 2> /dev/null )
+  target_fix_modes
   echo "$LINE" >> "$TARGET/var/state/lunar/packages"
   cp "$TARGET/var/state/lunar/packages" "$TARGET/var/state/lunar/packages.backup"
 }
@@ -165,6 +176,7 @@ target_install_packages()
   if [ -f "$CACHE_DIR/aaa_base.tar.xz" ]; then
     target_progress "Installing aaa_base: base directories and files"
     tar xJf "$CACHE_DIR/aaa_base.tar.xz" 2> /dev/null
+    target_fix_modes
   fi
   if [ -f "$CACHE_DIR/aaa_dev.tar.xz" ]; then
     target_progress "Installing aaa_dev: device nodes"
