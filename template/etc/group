@@ -26,13 +26,7 @@ utmp:x:24:
 video:x:25:
 games:x:26:
 proxy:x:27:
-dialout:x:27:
+dialout:x:31:
 wheel:x:30:
-systemd-journal-gateway:x:31:
-systemd-bus-proxy:x:32:
-systemd-network:x:33:
-systemd-resolve:x:34:
-systemd-timesync:x:35:
-systemd-journal-remote:x:36:
 users:x:100:
 nogroup:x:65534:
