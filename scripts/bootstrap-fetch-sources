@@ -35,6 +35,12 @@ esac
 
 ensure_dir "$ISO_SOURCE/spool"
 
+# the modules the bootstrap builds, for bootstrap-save (a saved bootstrap
+# fits a later build when their moonbase directories are unchanged)
+if [ "$mode" = bootstrap ] && [ -n "${BOOTSTRAP_MODULES_OUT:-}" ]; then
+  printf '%s\n' "${modules[@]}" > "$BOOTSTRAP_MODULES_OUT"
+fi
+
 bootstrap_log "Fetching sources for ${#modules[@]} modules"
 
 for module in "${modules[@]}"; do
