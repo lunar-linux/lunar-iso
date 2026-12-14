@@ -273,6 +273,35 @@ Nothing checks that the saved stage1 matches. The caller has to: lunar-ci
 reuses one only for a build whose stage1 modules (their moonbase
 directories), `aliases` and lunar-iso checkout are unchanged.
 
+### 3.10 Starting from a saved bootstrap
+
+When the stage1 modules changed but the bootstrap modules didn't, a saved
+bootstrap still saves its half hour. Right after `make bootstrap`,
+`make bootstrap-save BOOTSTRAP_SAVE=DIR` writes `DIR/bootstrap.tar`, `BUILD/`
+as the bootstrap left it (without `.bootstrap-work/` and the moonbase), and
+`DIR/modules`, the modules the bootstrap built (`bootstrap-fetch-sources`
+writes the list to `stamps/bootstrap.modules`). It refuses once stage1 has
+started, because stage1 changes `BUILD/`. A later build starts from it:
+
+```sh
+make clean && make moonbase-git
+make bootstrap BOOTSTRAP_CACHE=DIR
+make iso
+```
+
+With `BOOTSTRAP_CACHE` set, `bootstrap-base` unpacks `DIR/bootstrap.tar`
+into the empty `BUILD/`, `install-moonbase` then puts this build's moonbase
+in (the saved package list stays: it only creates the list when it's
+missing), the bootstrap sources are fetched as usual, and the toolchain and
+the bootstrap modules aren't built. The later `make` runs don't need the
+variable: the bootstrap stamps exist. With `STAGE1_CACHE` set as well,
+`BOOTSTRAP_CACHE` is ignored, since no bootstrap runs.
+
+As with `STAGE1_CACHE`, nothing here checks that the saved bootstrap
+matches. lunar-ci reuses one only when the moonbase directories of the
+modules in `DIR/modules`, `aliases`, the lunar-iso checkout and the build
+host's compiler are unchanged.
+
 ## 4. Existing trees
 
 - `/usr/src/lunar-iso` on .200 (x86_64, built 2 Dec): its `BUILD` has already
