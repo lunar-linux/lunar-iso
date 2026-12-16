@@ -9,6 +9,10 @@
 # SeaBIOS, OVMF or both. Uses KVM when /dev/kvm is writable, otherwise TCG
 # (slow: allow ~15 minutes per boot).
 #
+# When a check of a boot fails, the output of that boot ends with what the
+# guest's own journal says (over SSH, when it answers): the failed units,
+# the errors of this boot and the end of the journal.
+#
 # Needs: qemu-system-x86_64, qemu-img, xorriso, ssh, ssh-keygen.
 # OVMF firmware: $OVMF_CODE / $OVMF_VARS (defaults: QEMU's bundled edk2).
 #
@@ -40,7 +44,7 @@ trap cleanup EXIT
 
 say()  { echo "[$(date +%H:%M:%S)] $*"; }
 pass() { echo "  PASS  $*"; }
-fail() { echo "  FAIL  $*"; FAILED=1; }
+fail() { echo "  FAIL  $*"; FAILED=1; BOOT_FAILED=1; }
 
 for t in qemu-system-x86_64 qemu-img xorriso ssh ssh-keygen; do
   command -v $t > /dev/null || { echo "missing $t"; exit 2; }
@@ -91,6 +95,7 @@ start_vm() { # firmware boot-number ssh-port qga-port
       -drive "if=pflash,format=raw,file=$WORK/vars.fd")
   fi
   PIDFILE=$WORK/qemu.pid
+  BOOT_FAILED=
   qemu-system-x86_64 -name "cloudimage-test-$fw" -m 2048 -smp 2 "${ACCEL[@]}" "${extra[@]}" \
     -display none -monitor none -serial "file:$WORK/console-$fw-$n.log" \
     -device virtio-scsi-pci,id=scsi0 \
@@ -113,8 +118,30 @@ wait_finished() { # console-log
   return 1
 }
 
+# guest_diag PORT: what the guest's own journal says, after a check of this
+# boot failed: the VM is gone afterwards, and the console shows little of it
+GUEST_DIAG='echo "state: $(systemctl is-system-running)"
+echo "failed units: $(systemctl --failed --no-legend --plain | cut -d" " -f1 | xargs)"
+echo "--- cloud-init status --long:"
+sudo cloud-init status --long
+echo "--- errors of this boot (journalctl -b -p err, the last 100 lines):"
+sudo journalctl -b -p err -q --no-pager -o short-monotonic | tail -n 100
+echo "--- the end of the journal (the last 200 lines):"
+sudo journalctl -b -q --no-pager -o short-monotonic -n 200'
+guest_diag() { # ssh-port
+  say "diagnostics, from the guest's journal:"
+  if ! vssh "$1" true 2> /dev/null; then
+    echo "  | no SSH (not provisioned, or the system is down); the console above is all there is"
+    return 0
+  fi
+  timeout 150 ssh -i "$WORK/key" -p "$1" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    -o LogLevel=ERROR -o ConnectTimeout=10 -o BatchMode=yes tester@127.0.0.1 "$GUEST_DIAG" 2>&1 |
+    cut -c1-400 | sed 's/^/  | /'
+}
+
 stop_vm() { # ssh-port
   local i=0 pid
+  [ -z "$BOOT_FAILED" ] || { guest_diag "$1"; BOOT_FAILED=; }
   pid=$(cat "$PIDFILE" 2> /dev/null)
   vssh "$1" sudo systemctl poweroff > /dev/null 2>&1
   # qemu removes its pidfile when it exits, so poll the PID read before
