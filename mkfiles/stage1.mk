@@ -55,12 +55,21 @@ stage1-build: $(ISO_STAMPS)/.stage1
 
 
 ifeq ($(STAGE1_CACHE),)
-# replace the cache with the new build cache
+# replace the cache with the new build cache. cache/packages registers every
+# installed module that left a package cache, not only $(STAGE1_MODULES):
+# stage2 unpacks every cache, and a module that is unpacked but not registered
+# (Linux-PAM, systemd, ... built as dependencies) is rebuilt there as a fresh
+# install. Its "install if missing" files, such as /etc/pam.d/system-auth,
+# then drop out of its install log and end up untracked in aaa_base.
 $(ISO_SOURCE)/cache/.stage1: stage1-build
 	@echo stage1-cache
 	@rm -rf $(ISO_SOURCE)/cache
 	@cp -r $(ISO_TARGET)/var/cache/lunar $(ISO_SOURCE)/cache
-	@grep $(patsubst %,-e^%:,$(STAGE1_MODULES)) $(ISO_TARGET)/var/state/lunar/packages | cat > $(ISO_SOURCE)/cache/packages
+	@while IFS=: read -r mod date state ver size; do \
+	  if [ -f "$(ISO_SOURCE)/cache/$$mod-$$ver-$(ISO_BUILD).tar.xz" ]; then \
+	    echo "$$mod:$$date:$$state:$$ver:$$size"; \
+	  fi; \
+	done < $(ISO_TARGET)/var/state/lunar/packages > $(ISO_SOURCE)/cache/packages
 	@touch $@
 else
 # STAGE1_CACHE=DIR: no bootstrap and no stage1; stage2 starts from DIR, a
