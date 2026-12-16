@@ -90,6 +90,11 @@
 # system state, the mounts, swap, merged /usr and failed units. Swap must
 # be active and / must be ext4 (or the -f filesystem).
 #
+# When the test fails, whatever phase it is in, the output ends with what
+# the guest's own journal says (through the guest agent of the system that
+# runs: the live ISO while installing, the installed system after): the
+# failed units, the errors of this boot and the end of the journal.
+#
 # Exit status: 0 when the installed system boots from the disk (root on
 # /dev/sda, or /dev/nvme0n1 with -n; no live boot options) and systemd
 # reports "running"; 1 otherwise.
@@ -435,13 +440,14 @@ console_tail() {
   tail -c 65536 "$LOG" |
     sed 's/\x1b\[[0-9;?!]*[A-Za-z]/ /g; s/\x1b\][^\x07\x1b]*\(\x07\|\x1b\\\)\{0,1\}//g; s/\x1b[()][0-9A-Za-z]//g; s/\x1b[78=>]//g' |
     tr '\r\n' '  ' | tr -d '\000-\010\013-\037\177' | tr -s ' qx' | tail -c $((${1:-8} * 110)) |
-    fold -w 110 | sed 's/^/    /'
+    fold -w 110 | awk '{ print "    " $0 }'
 }
 finish() {
   if [ -n "$WATCHDOG" ]; then
     pkill -P "$WATCHDOG" 2> /dev/null
     kill "$WATCHDOG" 2> /dev/null
   fi
+  [ "$RESULT" -eq 0 ] || guest_diag
   if be_exists; then
     if [ "$RESULT" -eq 0 ] && [ -z "$KEEP" ]; then
       be_destroy
@@ -476,6 +482,31 @@ msg "created VM $VMID on $HOST ($( [ -n "$UEFI" ] && echo UEFI || echo BIOS ), $
 json_out() { python3 -c 'import json, sys; print(json.load(sys.stdin).get("out-data", ""), end="")'; }
 # json_all: output and errors, exit status of the command
 json_all() { python3 -c 'import json, sys; d = json.load(sys.stdin); print(d.get("out-data", "") + d.get("err-data", ""), end=""); sys.exit(d.get("exitcode", 1))'; }
+
+# guest_diag: on a failure, what the guest's own journal says, into this
+# output: on CI the VM is gone afterwards, and the serial console shows
+# little of it. Through the guest agent of whatever system runs (the live
+# ISO during the installation, the installed system after it). Once per
+# test, each step bounded; nothing when no agent answers
+GUEST_DIAG='echo "cmdline: $(cat /proc/cmdline)"
+echo "state: $(systemctl is-system-running)"
+echo "failed units: $(systemctl --failed --no-legend --plain | cut -d" " -f1 | xargs)"
+echo "--- errors of this boot (journalctl -b -p err, the last 100 lines):"
+journalctl -b -p err -q --no-pager -o short-monotonic | tail -n 100
+echo "--- the end of the journal (the last 200 lines):"
+journalctl -b -q --no-pager -o short-monotonic -n 200'
+DIAG_DONE=''
+guest_diag() {
+  [ -z "$DIAG_DONE" ] && be_exists && be_running || return 0
+  DIAG_DONE=1
+  if ! timeout 30 $AGENT_PING > /dev/null 2>&1; then
+    msg "diagnostics: no guest agent answers (the system is down or not up yet); the serial log is all there is"
+    return 0
+  fi
+  msg "diagnostics, from the guest's journal (through the guest agent):"
+  timeout 150 $GUEST --timeout 120 -- bash -c "$GUEST_DIAG" | json_all | cut -c1-400 | sed 's/^/  | /'
+  return 0
+}
 
 # ---------------------------------------------------------------- RAID
 # The driver runs this when the installer is up: it partitions the RAID
@@ -651,8 +682,6 @@ echo "$TOUT" | sed 's/^/  /'
 TSTATE=$(echo "$TOUT" | sed -n 's/^state after timers: //p')
 TFAILED=$(echo "$TOUT" | sed -n 's/^failed units after timers: //p')
 
-be_shutdown
-
 # The installed system, not the ISO again: root on the disk the installer
 # partitioned (the first SCSI disk is /dev/sda, the NVMe disk
 # /dev/nvme0n1), and not a live boot
@@ -684,7 +713,9 @@ if [ ${#PROBLEMS[@]} -eq 0 ]; then
   msg "PASS: the installed system boots from the disk and systemd is running"
 else
   for p in "${PROBLEMS[@]}"; do msg "FAIL: $p"; done
+  guest_diag
 fi
+be_shutdown
 
 # ---------------------------------------------------------------- degraded
 if [ -n "$DEGRADE" ] && [ "$RESULT" -eq 0 ]; then
@@ -715,7 +746,6 @@ echo "mdstat: $(grep -A1 "^md0" /proc/mdstat | xargs)"'
   echo "$DOUT" | sed 's/^/  /'
   msg "mdadm --detail /dev/md0 (degraded):"
   $GUEST --timeout 60 -- mdadm --detail /dev/md0 | json_all | sed 's/^/    /'
-  be_shutdown
 
   PROBLEMS=()
   DROOT=$(echo "$DOUT" | sed -n 's/^root: \([^ ]*\).*/\1/p')
@@ -730,6 +760,8 @@ echo "mdstat: $(grep -A1 "^md0" /proc/mdstat | xargs)"'
     msg "PASS: the system boots without $GONE, md0 runs degraded on $((RAID - 1)) of $RAID members (systemd: $(echo "$DOUT" | sed -n 's/^state: //p'))"
   else
     for p in "${PROBLEMS[@]}"; do msg "FAIL (degraded): $p"; done
+    guest_diag
   fi
+  be_shutdown
 fi
 exit $RESULT
