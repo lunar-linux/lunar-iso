@@ -46,6 +46,7 @@ ifeq ($(ISO_ARCH),i686)
 	@ln -snf lib $(ISO_TARGET)/usr/lib32
 endif
 endif
+# aarch64 has no lib64 or lib32 links: its libraries are in /usr/lib only
 	@ln -sf ../run/lock $(ISO_TARGET)/var/lock
 	@ln -sf ../run $(ISO_TARGET)/var/run
 	@cp -r $(ISO_SOURCE)/template/etc $(ISO_TARGET)

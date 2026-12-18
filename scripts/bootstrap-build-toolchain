@@ -87,9 +87,15 @@ prepare_gcc_source_tree()
     mv "$extracted_dir" "$target_dir"
   done
 
-  if [ "${TARGET%%-*}" = "x86_64" ]; then
-    sed -e '/m64=/s/lib64/lib/' -i "$gcc_src_dir"/gcc/config/i386/t-linux64
-  fi
+  # 64-bit libraries go in lib, not lib64 (the same in moonbase's gcc)
+  case "${TARGET%%-*}" in
+    x86_64)
+      sed -e '/m64=/s/lib64/lib/' -i "$gcc_src_dir"/gcc/config/i386/t-linux64
+      ;;
+    aarch64)
+      sed -e '/mabi.lp64=/s/lib64/lib/' -i "$gcc_src_dir"/gcc/config/aarch64/t-aarch64-linux
+      ;;
+  esac
 }
 
 build_binutils_pass1()

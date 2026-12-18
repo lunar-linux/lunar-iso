@@ -34,8 +34,10 @@ $(ISO_SOURCE)/conf/config:
 
 ###ISO_KSUFFIX = $(shell if echo $(ISO_KVER) | grep -q "^2\.6\." ; then echo 2.6 ; else echo 2.4 ; fi ;)
 
-ifeq ($(ISO_GCCARCH),x86-64)
-  ISO_LD_LINUX = ld-linux-$(ISO_GCCARCH).so.2
+ifeq ($(ISO_ARCH),x86_64)
+  ISO_LD_LINUX = ld-linux-x86-64.so.2
+else ifeq ($(ISO_ARCH),aarch64)
+  ISO_LD_LINUX = ld-linux-aarch64.so.1
 else
   ISO_LD_LINUX = ld-linux.so.2
 endif
