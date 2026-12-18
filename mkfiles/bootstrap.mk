@@ -78,6 +78,7 @@ bootstrap-base: $(ISO_STAMPS)/.base
 $(ISO_STAMPS)/.bootstrap-sources: $(ISO_STAMPS)/.base $(ISO_STAMPS)/.install-moonbase
 	@echo bootstrap-sources
 	@BOOTSTRAP_MODULES_OUT=$(ISO_STAMPS)/bootstrap.modules $(ISO_SOURCE)/scripts/bootstrap-fetch-sources bootstrap
+	@$(ISO_SOURCE)/scripts/bootstrap-check-sources $(ISO_STAMPS)/bootstrap.modules
 	@touch $@
 
 bootstrap-sources: $(ISO_STAMPS)/.bootstrap-sources

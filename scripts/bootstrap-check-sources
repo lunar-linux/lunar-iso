@@ -1,0 +1,79 @@
+#!/bin/bash
+#
+# Stop the bootstrap when a module it builds changes its source in a way
+# the bootstrap does not repeat.
+#
+# Every bootstrap build gets its source from bootstrap_prepare_source or
+# bootstrap_unpack_module, which apply the module's patch.d/ like lin does,
+# but the bootstrap never runs a module's PRE_BUILD or BUILD. A patch
+# applied there (patch_it, patch, or a SOURCE2 and later that it unpacks)
+# is missing from the bootstrap build. Each such module has to be listed in
+# conf/bootstrap.reviewed, after checking that the bootstrap build does not
+# need the change, with a hash of the lines found. When those lines change
+# the module has to be reviewed again.
+#
+# usage: bootstrap-check-sources MODULES_FILE
+#   MODULES_FILE: one module per line (bootstrap-fetch-sources writes it)
+
+set -euo pipefail
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+# shellcheck disable=SC1091
+. "$SCRIPT_DIR/bootstrap-common.sh"
+
+modules_file="${1:?usage: bootstrap-check-sources MODULES_FILE}"
+reviewed_file="${BOOTSTRAP_REVIEWED:-$ISO_SOURCE/conf/bootstrap.reviewed}"
+
+# patch_it or patch as a command, or unpacking SOURCE2..SOURCE99
+pattern='(^|[;&|({[:space:]])(patch_it|patch)[[:space:]]|unpack[[:space:]]+"?\$\{?SOURCE[0-9]+'
+
+declare -A reviewed=()
+if [ -f "$reviewed_file" ]; then
+  while read -r module hash _; do
+    case "$module" in ''|'#'*) continue ;; esac
+    reviewed[$module]="$hash"
+  done < "$reviewed_file"
+fi
+
+# The lines of a module's PRE_BUILD and BUILD that change the source
+source_changes()
+{
+  local module="$1"
+  local name file
+
+  for name in PRE_BUILD BUILD; do
+    file="$(module_file "$module" "$name" 2>/dev/null)" || continue
+    [ -f "$file" ] || continue
+    grep -v '^[[:space:]]*#' "$file" | grep -E "$pattern" |
+      sed -e 's/^[[:space:]]*//' -e "s;^;${file##*/}: ;" || true
+  done
+}
+
+failed=0
+while read -r module; do
+  [ -n "$module" ] || continue
+  module_exists "$module" || continue
+  changes="$(source_changes "$module")"
+  [ -n "$changes" ] || continue
+  hash="$(printf '%s\n' "$changes" | sha256sum | cut -c1-12)"
+  if [ "${reviewed[$module]:-}" = "$hash" ]; then
+    continue
+  fi
+  if [ "$failed" -eq 0 ]; then
+    bootstrap_log "These modules change their source in PRE_BUILD or BUILD, which the bootstrap does not run:" >&2
+  fi
+  failed=1
+  if [ -n "${reviewed[$module]:-}" ]; then
+    echo "  $module (changed since it was reviewed)" >&2
+  else
+    echo "  $module" >&2
+  fi
+  printf '%s\n' "$changes" | sed 's/^/      /' >&2
+  echo "    reviewed entry: $module $hash <why the bootstrap does not need it>" >&2
+done < "$modules_file"
+
+if [ "$failed" -ne 0 ]; then
+  bootstrap_log "Move a fix the bootstrap needs to the module's patch.d, which the bootstrap applies." >&2
+  bootstrap_log "Otherwise add the reviewed entry to ${reviewed_file#"$ISO_SOURCE"/}." >&2
+  exit 1
+fi

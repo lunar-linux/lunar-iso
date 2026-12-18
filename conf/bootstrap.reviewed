@@ -1,0 +1,8 @@
+# Bootstrap modules whose PRE_BUILD or BUILD changes the source (patch_it,
+# patch, or unpacking SOURCE2 and later), checked by bootstrap-check-sources.
+# The bootstrap applies patch.d but does not run those scripts, so each
+# entry says why the bootstrap build does not need the change. The hash
+# covers the lines found; when they change the check fails again and
+# prints the new entry.
+#
+# module  hash          reason
