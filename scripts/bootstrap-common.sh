@@ -497,6 +497,48 @@ apply_module_patches()
   done < <(find "${dirs[@]}" -maxdepth 1 -type f -name '[^.]*' | sed 's;[^/]*$;& &;' | sort -t ' ' -k 2)
 }
 
+# Modules the bootstrap builds without their patches, as a last resort
+# when a patch cannot be used for a temporary build. Space separated.
+BOOTSTRAP_NO_PATCH_MODULES="${BOOTSTRAP_NO_PATCH_MODULES:-}"
+
+# Apply a module's patch.d/ and zlocal/_patches/ to an unpacked source
+# tree, unless the module is in BOOTSTRAP_NO_PATCH_MODULES.
+bootstrap_patch_source()
+{
+  local module="$1"
+  local src_dir="$2"
+
+  case " $BOOTSTRAP_NO_PATCH_MODULES " in
+    *" $module "*)
+      bootstrap_log "Not applying the patches for $module (BOOTSTRAP_NO_PATCH_MODULES)" >&2
+      return 0
+      ;;
+  esac
+  apply_module_patches "$module" "$(module_dir "$module")" \
+    "$(module_versions "$module")" "$src_dir"
+}
+
+# Unpack a module's SOURCE into an empty directory and apply its patches,
+# as lin's default_pre_build and patch plugin do, and print the source
+# directory. Every bootstrap build gets its source tree from here (or
+# bootstrap_unpack_module), so a patch.d in moonbase needs no change here.
+# Like lin, SOURCE2 and later are left alone: unpacking or applying those
+# is a PRE_BUILD's job, which bootstrap-check-sources looks out for.
+bootstrap_prepare_source()
+{
+  local module="$1"
+  local dest="$2"
+  local archive src_dir
+
+  archive="$(module_primary_source "$module")" || return 1
+  mkdir -p "$dest"
+  extract_archive "$archive" "$dest" || return 1
+  src_dir="$(find "$dest" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+  [ -n "$src_dir" ] || return 1
+  bootstrap_patch_source "$module" "$src_dir" >&2 || return 1
+  printf '%s\n' "$src_dir"
+}
+
 module_primary_source()
 {
   local module="$1"

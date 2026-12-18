@@ -58,33 +58,22 @@ prepare_module_source()
 prepare_gcc_source_tree()
 {
   local dest_root="$1"
-  local dep archive extracted_dir gcc_src_dir target_dir
+  local dep extracted_dir gcc_src_dir target_dir
 
   rm -rf "$dest_root"
-  mkdir -p "$dest_root"
-  extract_archive "$(prepare_module_source gcc)" "$dest_root"
-  gcc_src_dir="$(find "$dest_root" -mindepth 1 -maxdepth 1 -type d -name 'gcc-*' | head -n 1)"
+  gcc_src_dir="$(bootstrap_prepare_source gcc "$dest_root")"
   [ -n "$gcc_src_dir" ] || return 1
 
   for dep in gmp mpfr libmpc; do
-    archive="$(prepare_module_source "$dep")"
-    extract_archive "$archive" "$dest_root"
-    case "$dep" in
-      libmpc)
-        extracted_dir="$(find "$dest_root" -mindepth 1 -maxdepth 1 -type d -name 'mpc-*' | sort | tail -n 1)"
-        target_dir="$gcc_src_dir/mpc"
-        ;;
-      *)
-        extracted_dir="$(find "$dest_root" -mindepth 1 -maxdepth 1 -type d -name "$dep-*" | sort | tail -n 1)"
-        target_dir="$gcc_src_dir/$dep"
-        ;;
-    esac
+    extracted_dir="$(bootstrap_prepare_source "$dep" "$dest_root/.$dep")"
     [ -n "$extracted_dir" ] || return 1
     case "$dep" in
-      libmpc|gmp|mpfr) ;;
+      libmpc) target_dir="$gcc_src_dir/mpc" ;;
+      *)      target_dir="$gcc_src_dir/$dep" ;;
     esac
     rm -rf "$target_dir"
     mv "$extracted_dir" "$target_dir"
+    rmdir "$dest_root/.$dep"
   done
 
   # 64-bit libraries go in lib, not lib64 (the same in moonbase's gcc)
@@ -106,8 +95,7 @@ build_binutils_pass1()
 
   rm -rf "$build_dir"
   mkdir -p "$build_dir/src" "$build_dir/out"
-  extract_archive "$source" "$build_dir/src"
-  src_dir="$(find "$build_dir/src" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+  src_dir="$(bootstrap_prepare_source binutils "$build_dir/src")"
   [ -n "$src_dir" ] || return 1
   cd "$build_dir/out"
   "$src_dir"/configure \
@@ -185,13 +173,8 @@ build_glibc_pass1()
 
   rm -rf "$build_dir"
   mkdir -p "$build_dir/src" "$build_dir/out"
-  extract_archive "$source" "$build_dir/src"
-  src_dir="$(find "$build_dir/src" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+  src_dir="$(bootstrap_prepare_source glibc "$build_dir/src")"
   [ -n "$src_dir" ] || return 1
-  cd "$src_dir"
-  if [ -f "$ISO_SOURCE/spool/glibc-$(module_versions glibc)-fhs-1.patch" ]; then
-    patch -Np1 -i "$ISO_SOURCE/spool/glibc-$(module_versions glibc)-fhs-1.patch"
-  fi
 
   cd "$build_dir/out"
   case "${TARGET%%-*}" in
@@ -256,8 +239,7 @@ build_temp_tool_generic()
 
   rm -rf "$build_dir"
   mkdir -p "$build_dir/src"
-  extract_archive "$source" "$build_dir/src"
-  src_dir="$(find "$build_dir/src" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+  src_dir="$(bootstrap_prepare_source "$module" "$build_dir/src")"
   cfg_guess="$(configure_guess_for "$src_dir")"
   cd "$src_dir"
   ./configure \
@@ -276,8 +258,7 @@ build_temp_tool_ncurses()
 
   rm -rf "$build_dir"
   mkdir -p "$build_dir/src"
-  extract_archive "$source" "$build_dir/src"
-  src_dir="$(find "$build_dir/src" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+  src_dir="$(bootstrap_prepare_source ncurses "$build_dir/src")"
   cd "$src_dir"
   mkdir -p build
   pushd build >/dev/null
@@ -313,8 +294,7 @@ build_temp_tool_bash()
 
   rm -rf "$build_dir"
   mkdir -p "$build_dir/src"
-  extract_archive "$source" "$build_dir/src"
-  src_dir="$(find "$build_dir/src" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+  src_dir="$(bootstrap_prepare_source bash "$build_dir/src")"
   cd "$src_dir"
   ./configure \
     --prefix=/usr \
@@ -335,8 +315,7 @@ build_temp_tool_file()
 
   rm -rf "$build_dir"
   mkdir -p "$build_dir/src"
-  extract_archive "$source" "$build_dir/src"
-  src_dir="$(find "$build_dir/src" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+  src_dir="$(bootstrap_prepare_source file "$build_dir/src")"
   [ -n "$src_dir" ] || return 1
   cd "$src_dir"
 
@@ -387,8 +366,7 @@ build_binutils_pass2()
 
   rm -rf "$build_dir"
   mkdir -p "$build_dir/src" "$build_dir/out"
-  extract_archive "$source" "$build_dir/src"
-  src_dir="$(find "$build_dir/src" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+  src_dir="$(bootstrap_prepare_source binutils "$build_dir/src")"
   cfg_guess="$(configure_guess_for "$src_dir")"
   cd "$src_dir"
   sed '6031s/$add_dir//' -i ltmain.sh || true
@@ -464,8 +442,7 @@ build_optional_cross()
 
   rm -rf "$build_dir"
   mkdir -p "$build_dir/binutils-src" "$build_dir/binutils-out"
-  extract_archive "$binutils_source" "$build_dir/binutils-src"
-  binutils_src="$(find "$build_dir/binutils-src" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+  binutils_src="$(bootstrap_prepare_source binutils "$build_dir/binutils-src")"
   [ -n "$binutils_src" ] || return 1
   cd "$build_dir/binutils-out"
   "$binutils_src"/configure \

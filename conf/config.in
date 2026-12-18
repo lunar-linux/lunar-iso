@@ -78,5 +78,10 @@ ISO_MERGED_USR = yes
 # bootstrap can ignore transitive build helpers that lunar will install later
 # BOOTSTRAP_IGNORE_MODULES = cmake dialog less meson ncurses ninja python-setuptools python-wheel python-build python-installer dbus systemd gnu-efi pciutils kbd iptables iproute2 check autoconf-archive python-markupsafe python-jinja2 python-pyelftools kmod Linux-PAM cracklib shadow e2fsprogs rpmunpack procps
 
+# The bootstrap applies each module's patch.d like lin does. Modules
+# listed here are built without their patches, for a patch that cannot
+# be used in a temporary build.
+# BOOTSTRAP_NO_PATCH_MODULES =
+
 # Cloud image (make cloudimage)
 #CLOUDIMAGE_SIZE = 8G

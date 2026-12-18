@@ -89,7 +89,7 @@ bootstrap_unpack_module()
     src_dir="$(find "$build_root" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
   fi
 
-  apply_module_patches "$module" "$(module_dir "$module")" "${VERSION:-}" "$src_dir" || return 1
+  bootstrap_patch_source "$module" "$src_dir" >&2 || return 1
   printf '%s\n' "$src_dir"
 }
 
