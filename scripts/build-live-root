@@ -150,6 +150,12 @@ mkdir -p "$LIVE/var/lib/systemd" "$LIVE/var/cache/man"
 ln -sf ../../../tmp/random-seed "$LIVE/var/lib/systemd/random-seed"
 find "$LIVE/etc/skel/" -type f -exec cp {} "$LIVE/root/" \;
 rm -rf "$LIVE"/usr/lib/python*
+# root logs in with an empty password on the live system only, e.g. at a
+# serial console login prompt (system-auth has nullok, sshd is disabled
+# above). The template locks root; installs take /etc/shadow from
+# aaa_base, so they stay locked.
+sed -i 's/^root:[^:]*:/root::/' "$LIVE/etc/shadow" || die "clearing root's password"
+grep -q '^root::' "$LIVE/etc/shadow" || die "root has no empty password in the live root"
 
 msg "running ldconfig"
 chroot_run ldconfig >> "$LOG" 2>&1 || die "ldconfig"
