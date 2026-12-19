@@ -88,7 +88,9 @@
 # Checks: with BIOS, root logs in on the serial console (the installer sets
 # up a serial console for grub2); with both, the guest agent reports the
 # system state, the mounts, swap, merged /usr and failed units. Swap must
-# be active and / must be ext4 (or the -f filesystem).
+# be active and / must be ext4 (or the -f filesystem). On a merged /usr,
+# /usr/sbin must be a symlink to bin and systemd must not report the
+# system as tainted unmerged-usr or unmerged-bin.
 #
 # When the test fails, whatever phase it is in, the output ends with what
 # the guest's own journal says (through the guest agent of the system that
@@ -647,6 +649,8 @@ echo "root: $(findmnt -no SOURCE,FSTYPE /)"
 echo "boot: $(findmnt -no SOURCE,FSTYPE /boot)"
 echo "swap: $(swapon --noheadings --show=NAME | xargs)"
 echo "/bin: $(readlink /bin)"
+echo "/usr/sbin: $(readlink /usr/sbin)"
+echo "tainted: $(systemctl show -p Tainted --value)"
 echo "packages: $(wc -l < /var/state/lunar/packages)"
 echo "failed units: $(systemctl --failed --no-legend --plain | cut -d" " -f1 | xargs)"
 [ ! -e /proc/mdstat ] || echo "mdstat: $(grep "^md" /proc/mdstat | xargs)"'
@@ -704,6 +708,14 @@ fi
 case " $CMDLINE " in
   *" rd.live"*|*"root=live:"*) PROBLEMS+=("the kernel command line is a live boot: $CMDLINE") ;;
 esac
+# merged /usr (ISO_MERGED_USR=yes) merges sbin into bin too: systemd
+# taints a system "unmerged-usr" or "unmerged-bin" when a link is missing
+if [ "$(echo "$OUT" | sed -n 's/^\/bin: //p')" = "usr/bin" ]; then
+  [ "$(echo "$OUT" | sed -n 's/^\/usr\/sbin: //p')" = "bin" ] ||
+    PROBLEMS+=("/usr/sbin is not a symlink to bin on a merged /usr")
+  TAINTED=$(echo "$OUT" | sed -n 's/^tainted: //p')
+  [[ $TAINTED != *unmerged* ]] || PROBLEMS+=("systemd reports the system as tainted: $TAINTED")
+fi
 [ "$STATE" = "running" ] || PROBLEMS+=("systemd is \"$STATE\", not \"running\"")
 [ "$STATE" != "running" ] || [ "$TSTATE" = "running" ] ||
   PROBLEMS+=("systemd is \"$TSTATE\" after running the timers' services (failed: $TFAILED)")

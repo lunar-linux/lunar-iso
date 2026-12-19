@@ -64,6 +64,7 @@ done
 
 # Inputs for the shared installer library (lunar-install/lib/target.lunar)
 export NONINTERACTIVE=1
+export TARGET_MERGED_USR=${ISO_MERGED_USR:-yes}
 CACHE_DIR=$ISO_TARGET/var/cache/lunar
 STATE_DIR=$ISO_TARGET/var/state/lunar
 PACKAGES_LIST=$CACHE_DIR/packages
@@ -184,6 +185,10 @@ target_install_kernel "$KERNEL" >> "$LOG" 2>&1 || die "installing the kernel"
 ls "$T"/boot/loader/entries/lunar-*.conf > /dev/null 2>&1 || die "no systemd-boot entry was generated"
 ls "$T"/boot/initramfs-*.img > /dev/null 2>&1 || die "no initramfs was generated"
 grep -q "timeout" "$T/boot/loader/loader.conf" || echo "timeout 1" >> "$T/boot/loader/loader.conf"
+# after every unpack that could have replaced one of the merged /usr links
+if [ "$TARGET_MERGED_USR" = "yes" ]; then
+  target_check_merged_usr || die "the image's /usr isn't merged"
+fi
 
 # ---------------------------------------------------------------- services
 chroot_run systemctl enable sshd.service >> "$LOG" 2>&1 || die "enabling sshd"

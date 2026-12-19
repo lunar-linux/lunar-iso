@@ -22,11 +22,16 @@ ifeq ($(BOOTSTRAP_CACHE),)
 # fill the target with the base file required
 $(ISO_STAMPS)/.base: $(ISO_STAMPS)/.target
 	@echo bootstrap-base
-	@mkdir -p $(ISO_TARGET)/{dev,proc,run,sys,tmp,usr/{bin,lib,sbin,src},var}
+	@mkdir -p $(ISO_TARGET)/{dev,proc,run,sys,tmp,usr/{bin,lib,src},var}
 ifeq ($(ISO_MERGED_USR),yes)
+# sbin is merged into bin as well: systemd taints the system "unmerged-bin"
+# unless /usr/sbin is a symlink to bin
+	@mkdir -p $(ISO_TARGET)/usr/local/bin
 	@ln -snf usr/bin $(ISO_TARGET)/bin
-	@ln -snf usr/sbin $(ISO_TARGET)/sbin
+	@ln -snf usr/bin $(ISO_TARGET)/sbin
 	@ln -snf usr/lib $(ISO_TARGET)/lib
+	@ln -snf bin $(ISO_TARGET)/usr/sbin
+	@ln -snf bin $(ISO_TARGET)/usr/local/sbin
 ifeq ($(ISO_ARCH),x86_64)
 	@ln -snf usr/lib $(ISO_TARGET)/lib64
 	@ln -snf lib $(ISO_TARGET)/usr/lib64
@@ -36,7 +41,7 @@ ifeq ($(ISO_ARCH),i686)
 	@ln -snf lib $(ISO_TARGET)/usr/lib32
 endif
 else
-	@mkdir -p $(ISO_TARGET)/{bin,sbin,lib}
+	@mkdir -p $(ISO_TARGET)/{bin,sbin,lib,usr/sbin}
 ifeq ($(ISO_ARCH),x86_64)
 	@ln -snf lib $(ISO_TARGET)/lib64
 	@ln -snf lib $(ISO_TARGET)/usr/lib64

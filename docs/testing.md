@@ -69,6 +69,9 @@ meta-data, network-config) and checks over SSH:
 - `write_files` and `runcmd` ran
 - SSH password authentication is off (`ssh_pwauth: false`)
 - the default user `lunar` exists and root's password is locked
+- merged /usr with sbin merged into bin (`/bin`, `/sbin` → `usr/bin`;
+  `/usr/sbin`, `/usr/local/sbin` → `bin`), and systemd doesn't report the
+  system as tainted `unmerged-usr` or `unmerged-bin`
 - systemd reports `running`
 - it booted through the expected boot loader: grub2 under BIOS,
   systemd-boot under UEFI

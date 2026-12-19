@@ -150,8 +150,10 @@ for it was still open on M3. The first ISO built with this spec is that test
 Runs as root, from `make iso`. In `ISO/live` (wiped first):
 
 1. Base dirs and base files (`target_base_dirs`, `aaa_base.tar.xz`). With
-   merged /usr, `/bin`, `/sbin` and `/lib` must end up as symlinks; the
-   script checks it.
+   merged /usr, `/bin`, `/sbin` and `/lib` must end up as symlinks into
+   `/usr`, and `/usr/sbin` and `/usr/local/sbin` as symlinks to `bin`
+   (`target_base_dirs` makes them; packages are unpacked with
+   `--keep-directory-symlink` so they stay); the script checks it last.
 2. Install the `conf/modules.iso` modules from the package list. A module in
    `modules.iso` with no cache is an error. This replaces the `lrm` step.
 3. Install the kernel package, copy `/boot/vmlinuz-*` to `/boot/linux`, run
@@ -201,7 +203,8 @@ do.
 - `scripts/make-squashfs` takes the source trees as arguments: rsync
   `ISO/live/` into `rootfs.img` with today's excludes, then `ISO/overlay/` on
   top with `rsync -K`, so that the live root's directory symlinks (merged
-  /usr: `/sbin` → `usr/sbin`) survive the overlay's real directories.
+  /usr: `/sbin` → `usr/bin`, `/usr/sbin` → `bin`) survive the overlay's real
+  directories.
   Output: `ISO/cd/LiveOS/squashfs.img`. The 16 GiB `rootfs.img` size stays
   (shrinking it is a separate change).
 - `ISO/cd` gets `isolinux/` (syslinux files from `BUILD/usr/share/syslinux`:

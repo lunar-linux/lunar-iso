@@ -67,7 +67,8 @@ ISO_LUNAR_MODULE = lunar
 # set this to the base optimization (e.g. i386, i586, i686, x86-64)
 ISO_GCCARCH = x86-64
 
-# use merged /usr layout (/bin -> usr/bin, /lib -> usr/lib, /sbin -> usr/sbin)
+# use merged /usr layout (/bin -> usr/bin, /lib -> usr/lib), with sbin merged
+# into bin as well (/sbin -> usr/bin, /usr/sbin and /usr/local/sbin -> bin)
 # set to 'yes' for merged or 'no' for traditional layout
 ISO_MERGED_USR = yes
 

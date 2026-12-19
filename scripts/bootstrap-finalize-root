@@ -29,7 +29,7 @@ detect_bootstrap_target()
 TARGET="$(detect_bootstrap_target)"
 GCC_VERSION="$(module_versions gcc)"
 
-ensure_dir "$ISO_TARGET/usr/bin" "$ISO_TARGET/usr/lib" "$ISO_TARGET/usr/sbin"
+ensure_dir "$ISO_TARGET/usr/bin" "$ISO_TARGET/usr/lib"
 
 ensure_merged_usr_link()
 {
@@ -45,8 +45,13 @@ ensure_merged_usr_link()
 }
 
 if [ "${ISO_MERGED_USR:-yes}" = "yes" ]; then
+  # sbin is merged into bin as well: systemd taints the system
+  # "unmerged-bin" unless /usr/sbin is a symlink to bin
+  ensure_dir "$ISO_TARGET/usr/local/bin"
+  ensure_merged_usr_link "$ISO_TARGET/usr/sbin" "bin"
+  ensure_merged_usr_link "$ISO_TARGET/usr/local/sbin" "bin"
   ensure_merged_usr_link "$ISO_TARGET/bin" "usr/bin"
-  ensure_merged_usr_link "$ISO_TARGET/sbin" "usr/sbin"
+  ensure_merged_usr_link "$ISO_TARGET/sbin" "usr/bin"
   ensure_merged_usr_link "$ISO_TARGET/lib" "usr/lib"
 
   case "${TARGET%%-*}" in
@@ -63,7 +68,7 @@ if [ "${ISO_MERGED_USR:-yes}" = "yes" ]; then
       ;;
   esac
 else
-  ensure_dir "$ISO_TARGET/bin" "$ISO_TARGET/sbin" "$ISO_TARGET/lib"
+  ensure_dir "$ISO_TARGET/bin" "$ISO_TARGET/sbin" "$ISO_TARGET/lib" "$ISO_TARGET/usr/sbin"
 
   case "${TARGET%%-*}" in
     x86_64)

@@ -19,11 +19,16 @@ stage2-target: $(ISO_STAMPS)/.stage2-target
 # create base directory structure
 $(ISO_STAMPS)/.stage2-base: stage2-target
 	@echo stage2-base
-	@mkdir -p $(ISO_TARGET)/usr/{bin,sbin,lib}
+	@mkdir -p $(ISO_TARGET)/usr/{bin,lib}
 ifeq ($(ISO_MERGED_USR),yes)
+# sbin is merged into bin as well: systemd taints the system "unmerged-bin"
+# unless /usr/sbin is a symlink to bin
+	@mkdir -p $(ISO_TARGET)/usr/local/bin
 	@ln -snf usr/bin $(ISO_TARGET)/bin
-	@ln -snf usr/sbin $(ISO_TARGET)/sbin
+	@ln -snf usr/bin $(ISO_TARGET)/sbin
 	@ln -snf usr/lib $(ISO_TARGET)/lib
+	@ln -snf bin $(ISO_TARGET)/usr/sbin
+	@ln -snf bin $(ISO_TARGET)/usr/local/sbin
 ifeq ($(ISO_ARCH),x86_64)
 	@ln -snf usr/lib $(ISO_TARGET)/lib64
 	@ln -snf lib $(ISO_TARGET)/usr/lib64
@@ -33,7 +38,7 @@ ifeq ($(ISO_ARCH),i686)
 	@ln -snf lib $(ISO_TARGET)/usr/lib32
 endif
 else
-	@mkdir -p $(ISO_TARGET)/{bin,sbin,lib}
+	@mkdir -p $(ISO_TARGET)/{bin,sbin,lib,usr/sbin}
 ifeq ($(ISO_ARCH),x86_64)
 	@ln -snf lib $(ISO_TARGET)/lib64
 	@ln -snf lib $(ISO_TARGET)/usr/lib64
@@ -55,10 +60,10 @@ stage2-base: $(ISO_STAMPS)/.stage2-base
 
 
 # install the module caches
-$(ISO_STAMPS)/.stage2-modules: stage2-target
+$(ISO_STAMPS)/.stage2-modules: stage2-base
 	@echo stage2-modules
 	@for archive in $(ISO_SOURCE)/cache/*-$(ISO_BUILD).tar.xz ; do \
-	  tar -xJf "$$archive" -C $(ISO_TARGET) || exit 1 ; \
+	  tar -xJf "$$archive" -C $(ISO_TARGET) --keep-directory-symlink || exit 1 ; \
 	done
 	@mkdir -p $(ISO_TARGET)/var/state/lunar
 	@touch $(ISO_TARGET)/var/state/lunar/packages.backup

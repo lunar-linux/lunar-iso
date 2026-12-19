@@ -48,7 +48,8 @@ rsync -a "$LIVE"/ "$STAGE" --exclude /.done \
                          --exclude usr/share/gtk-doc \
                          --exclude usr/src \
                          --exclude var/state/lunar/module_history
-# -K: keep the live root's directory symlinks (merged /usr: /sbin -> usr/sbin)
+# -K: keep the live root's directory symlinks (merged /usr: /sbin -> usr/bin,
+# /usr/sbin -> bin)
 for overlay in "$@"; do
   rsync -aK "$overlay"/ "$STAGE" --exclude /.done
 done

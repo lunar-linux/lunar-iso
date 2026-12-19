@@ -27,8 +27,20 @@
 #                  bootloaders, which are installed on request only)
 #   NONINTERACTIVE 1 when no user is present (no prompts, progress to stdout)
 #   TARGET_ARCH    architecture of the target (default: the running one)
+#   TARGET_MERGED_USR  yes for merged /usr with sbin merged into bin (/bin,
+#                  /sbin -> usr/bin, /lib -> usr/lib, /usr/sbin -> bin), as
+#                  the build root has it with ISO_MERGED_USR=yes. Default:
+#                  the layout of the running system, which the live ISO
+#                  shares with the packages it installs.
 
 CACHE_DIR=${CACHE_DIR:-/var/cache/lunar}
+if [ -z "$TARGET_MERGED_USR" ]; then
+  if [ "$(readlink /usr/sbin)" = "bin" ]; then
+    TARGET_MERGED_USR=yes
+  else
+    TARGET_MERGED_USR=no
+  fi
+fi
 STATE_DIR=${STATE_DIR:-/var/state/lunar}
 RELEASE_ROOT=${RELEASE_ROOT:-/}
 
@@ -108,6 +120,16 @@ target_base_dirs()
 {
   cd "$TARGET" || return 1
   target_progress "Creating base LSB directories"
+  # Packages hold the directories, not these links, so nothing else puts
+  # them on the target (aaa_base leaves out what packages track)
+  if [ "$TARGET_MERGED_USR" = "yes" ]; then
+    local LINK
+    mkdir -p usr/bin usr/lib usr/local/bin
+    for LINK in bin:usr/bin sbin:usr/bin lib:usr/lib usr/sbin:bin usr/local/sbin:bin; do
+      [ "$(readlink "${LINK%%:*}")" = "${LINK#*:}" ] ||
+        ln -sn "${LINK#*:}" "${LINK%%:*}" || return 1
+    done
+  fi
   mkdir -p bin boot dev etc home lib mnt media
   mkdir -p proc root sbin srv tmp usr var opt
   mkdir -p sys
@@ -136,6 +158,22 @@ target_base_dirs()
   chmod 1777 tmp var/tmp
 }
 
+# With TARGET_MERGED_USR=yes: true when $TARGET still has the merged /usr
+# links target_base_dirs made (a package with one of these directories
+# in it, unpacked without --keep-directory-symlink, replaces the link).
+target_check_merged_usr()
+{
+  local LINK BAD=0
+
+  for LINK in bin:usr/bin sbin:usr/bin lib:usr/lib usr/sbin:bin usr/local/sbin:bin; do
+    if [ "$(readlink "$TARGET/${LINK%%:*}")" != "${LINK#*:}" ]; then
+      echo "ERROR: /${LINK%%:*} is not a symlink to ${LINK#*:}" >&2
+      BAD=1
+    fi
+  done
+  return $BAD
+}
+
 # Packages carry their own modes for /root and /etc/shadow (fhs, the
 # aaa_base snapshot of the build root): put the safe ones back after
 # every unpack.
@@ -160,7 +198,7 @@ target_install_package()
     return 1
   fi
   cp "$CACHE_DIR"/"$MOD-$VER"-*.tar.xz "$TARGET/var/cache/lunar/" || return 1
-  ( cd "$TARGET" && tar xJf "$TARGET"/var/cache/lunar/"$MOD-$VER"-*.tar.xz 2> /dev/null )
+  ( cd "$TARGET" && tar xJf "$TARGET"/var/cache/lunar/"$MOD-$VER"-*.tar.xz --keep-directory-symlink 2> /dev/null )
   target_fix_modes
   echo "$LINE" >> "$TARGET/var/state/lunar/packages"
   cp "$TARGET/var/state/lunar/packages" "$TARGET/var/state/lunar/packages.backup"
@@ -175,12 +213,12 @@ target_install_packages()
   cd "$TARGET" || return 1
   if [ -f "$CACHE_DIR/aaa_base.tar.xz" ]; then
     target_progress "Installing aaa_base: base directories and files"
-    tar xJf "$CACHE_DIR/aaa_base.tar.xz" 2> /dev/null
+    tar xJf "$CACHE_DIR/aaa_base.tar.xz" --keep-directory-symlink 2> /dev/null
     target_fix_modes
   fi
   if [ -f "$CACHE_DIR/aaa_dev.tar.xz" ]; then
     target_progress "Installing aaa_dev: device nodes"
-    tar xJf "$CACHE_DIR/aaa_dev.tar.xz" 2> /dev/null
+    tar xJf "$CACHE_DIR/aaa_dev.tar.xz" --keep-directory-symlink 2> /dev/null
   fi
 
   while read -r LINE; do
@@ -320,7 +358,7 @@ target_install_kernel()
   local KVER KVER_PATCH KVER_FULL
 
   [ -f "$CACHE_DIR/$1.tar.xz" ] || return 1
-  ( cd "$TARGET" && tar xf "$CACHE_DIR/$1.tar.xz" ) &> /dev/null
+  ( cd "$TARGET" && tar xf "$CACHE_DIR/$1.tar.xz" --keep-directory-symlink ) &> /dev/null
   chroot_run cp /usr/src/linux/.config /etc/lunar/local/.config.current >> $LOG 2>&1
 
   KVER=$(grep "^$1:" "$KERNEL_LIST" | cut -d: -f2)
