@@ -16,6 +16,8 @@ ISO_MODULES=acl            \
             dracut         \
             e2fsprogs      \
             ed             \
+            efibootmgr     \
+            efivar         \
             elfutils       \
             expat          \
             fhs            \
