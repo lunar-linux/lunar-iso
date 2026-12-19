@@ -26,9 +26,28 @@ make_swapfile()
   fi
 }
 
+# transfer_failed WHAT OUTPUT - a filesystem of the target could not be
+# made or mounted, so nothing has been installed yet: unmount what was
+# mounted (so the disks can be partitioned again), show WHAT and the end of
+# the failed command's OUTPUT, and leave it to the user to fix the
+# partitions and start the install step again
+transfer_failed()
+{
+  local MNT
+  # the deepest mounts first
+  for MNT in $(findmnt -rno TARGET | grep -E "^$TARGET(/|\$)" | sort -r); do
+    umount "$MNT" &>> $LOG
+  done
+  $DIALOG --title " Installation stopped " --cr-wrap --msgbox "$1
+
+$(echo "$2" | tail -n 8)
+
+Nothing has been installed. Change the partitions (step P) or the filesystems and mount points (step M), then choose step T again. The full output is in $LOG." 0 0
+}
+
 transfer()
 {
-  local PROBLEM
+  local PROBLEM OUTPUT
   PROBLEM=$(boot_fs_problem)
   if [ -n "$PROBLEM" ]; then
     msgbox "$PROBLEM
@@ -42,6 +61,8 @@ If you install now, the new system will not boot. Go back to step M (filesystems
   if confirm "Are you ready to install lunar?" ;  then
     clear
 
+    # from scratch: an earlier attempt may have stopped halfway
+    FSTAB=
     ORDER=$(for (( N=0 ; N<${#PARTITIONS[@]} ; N++ )); do echo ${PARTITIONS[$N]} | cut -d: -f2 ; done | sort)
 
     for MOUNTPOINT in $ORDER; do
@@ -65,9 +86,12 @@ If you install now, the new system will not boot. Go back to step M (filesystems
             # create the filesystems if needed for every partition
           elif [ "$FORMAT" == "yes" ]; then
             infobox "Formatting $PART as $FSYS..." 30
-            if ! mkfs.$FSYS $FORCE $PART $CHECK &>> $LOG; then
-              msgbox "Problem creating $FSYS filesystem on $PART. Installation will continue."
+            if ! OUTPUT=$(mkfs.$FSYS $FORCE $PART $CHECK 2>&1); then
+              echo "$OUTPUT" >> $LOG
+              transfer_failed "Problem creating $FSYS filesystem on $PART for $MOUNTPOINT:" "$OUTPUT"
+              return 1
             fi
+            echo "$OUTPUT" >> $LOG
           fi
           # again, weed out swap first
           if [ "$FSYS" == "swap" ]; then
@@ -89,20 +113,24 @@ If you install now, the new system will not boot. Go back to step M (filesystems
             if [ ! -d $TARGET$MOUNTPOINT ] ; then
               mkdir -p $TARGET$MOUNTPOINT &>> $LOG
             fi
+            # the options the fstab line gets, such as noatime and discard
             if [ "$MNT_OPTS" != "defaults" ]; then
-              MNTOPTARGS="-e $MNT_OPTS"
+              MNTOPTARGS="-o $MNT_OPTS"
             else
               MNTOPTARGS=""
             fi
             infobox "Mounting $PART as $FSYS" 30
             LABEL=$(fstab_style $PART $FSYS $MOUNTPOINT)
-            if mount -n $PART $TARGET$MOUNTPOINT -t $FSYS $MNTOPTSARGS &>> $LOG; then
+            if OUTPUT=$(mount -n $PART $TARGET$MOUNTPOINT -t $FSYS $MNTOPTARGS 2>&1); then
+              [ -z "$OUTPUT" ] || echo "$OUTPUT" >> $LOG
               FSTAB="$FSTAB\n$LABEL\t$MOUNTPOINT\t$FSYS\t$MNT_OPTS\t0 $FSCK_PASS"
               if [ "$FSYS" == "swap" ]; then
                 umount -n $PART &>> $LOG
               fi
             else
-              msgbox "Problem mounting $FSYS filesystem on $PART. Installation will continue."
+              echo "$OUTPUT" >> $LOG
+              transfer_failed "Problem mounting $FSYS filesystem on $PART at $MOUNTPOINT:" "$OUTPUT"
+              return 1
             fi
           fi
         fi
