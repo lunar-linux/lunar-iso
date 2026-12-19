@@ -42,6 +42,7 @@ STATE_DIR=$ISO_TARGET/var/state/lunar
 MOONBASE_TAR=$ISO_SOURCE/spool/moonbase.tar.bz2
 export NONINTERACTIVE=1
 export TARGET_ARCH=$ISO_ARCH
+export TARGET_MERGED_USR=${ISO_MERGED_USR:-yes}
 
 for f in "$CACHE_DIR/packages" "$CACHE_DIR/kernels" "$CACHE_DIR/aaa_base.tar.xz" \
          "$CACHE_DIR/linux-$ISO_ARCH.tar.xz" "$MOONBASE_TAR" "$STATE_DIR/depends"; do
@@ -96,18 +97,12 @@ for entry in "${LIVE_EXTRA_FILES[@]}"; do
   v=$(grep "^$m:" "$CACHE_DIR/packages" | cut -d: -f4)
   [ -n "$v" ] || die "$m is not in $CACHE_DIR/packages"
   # shellcheck disable=SC2086 # the patterns are split, but not globbed (set -f)
-  xz -dc "$CACHE_DIR/$m-$v"-*.tar.xz | ( set -f; cd "$LIVE" && tar x --wildcards $patterns ) 2>> "$LOG" ||
+  xz -dc "$CACHE_DIR/$m-$v"-*.tar.xz | ( set -f; cd "$LIVE" && tar x --keep-directory-symlink --wildcards $patterns ) 2>> "$LOG" ||
     die "extracting $patterns from $m"
 done
 
-if [ "$ISO_MERGED_USR" = "yes" ]; then
-  for d in bin sbin lib; do
-    [ -h "$LIVE/$d" ] || die "/$d is not a symlink into /usr in the live root"
-  done
-fi
-
 msg "installing the kernel"
-( cd "$LIVE" && tar xJf "$CACHE_DIR/linux-$ISO_ARCH.tar.xz" 2> /dev/null ) || die "unpacking the kernel"
+( cd "$LIVE" && tar xJf "$CACHE_DIR/linux-$ISO_ARCH.tar.xz" --keep-directory-symlink 2> /dev/null ) || die "unpacking the kernel"
 KVER=$(cut -d: -f2 "$CACHE_DIR/kernels" | head -n 1)
 grep -q "^linux:" "$LIVE/var/state/lunar/packages" ||
   echo "linux:${ISO_DATE}:installed:$KVER:101500KB" >> "$LIVE/var/state/lunar/packages"
@@ -196,6 +191,11 @@ fi
 # Last: chroot-build would replace these
 ln -sf /tmp/resolv.conf "$LIVE/etc/resolv.conf"
 ln -sf /tmp/dhcpcd.duid "$LIVE/etc/dhcpcd.duid"
+
+# Last, after every unpack that could have replaced one of its links
+if [ "$TARGET_MERGED_USR" = "yes" ]; then
+  target_check_merged_usr || die "the live root's /usr isn't merged"
+fi
 
 touch "$LIVE/.done"
 msg "done"

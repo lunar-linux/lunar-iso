@@ -194,6 +194,8 @@ for fw in $FIRMWARES; do
   check "default user lunar exists"          "$SSH_PORT" 'getent passwd lunar'
   check "root password locked"               "$SSH_PORT" 'sudo getent shadow root | cut -d: -f2 | grep -q "^[!*]"'
   check "/etc/shadow 0600, /root 0700"       "$SSH_PORT" 'test $(stat -c %a /etc/shadow) = 600 && test $(sudo stat -c %a /root) = 700'
+  check "/usr merged, sbin into bin"         "$SSH_PORT" 'test "$(readlink /bin)" = usr/bin && test "$(readlink /sbin)" = usr/bin && test "$(readlink /usr/sbin)" = bin && test "$(readlink /usr/local/sbin)" = bin'
+  check "not tainted unmerged-usr/-bin"      "$SSH_PORT" 't=$(systemctl show -p Tainted --value); echo "$t"; [[ $t != *unmerged* ]]'
   check "system running"                     "$SSH_PORT" 's=$(systemctl is-system-running); echo $s; systemctl --failed --no-legend; [ "$s" = running ]'
   if [ "$fw" = uefi ]; then
     check "booted via systemd-boot (UEFI)"   "$SSH_PORT" 'test -d /sys/firmware/efi && sudo bootctl status 2>/dev/null | grep -qi "systemd-boot"'
