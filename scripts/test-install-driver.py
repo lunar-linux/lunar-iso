@@ -13,7 +13,8 @@
 #   hmp SOCKET COMMAND       qemu host: a monitor command (system_powerdown)
 #
 # The settings of an install come from the environment: PASSWORD, LOADER,
-# TRANSFER_MIN, RAID, RAID_LEVEL, ROOTFS, RAID_PREP, BREAKBOOT, RAID_FIX.
+# UEFI, TRANSFER_MIN, RAID, RAID_LEVEL, ROOTFS, RAID_PREP, BREAKBOOT,
+# RAID_FIX.
 
 import base64, json, os, re, select, socket, sys, time
 
@@ -105,12 +106,16 @@ fails = ('Problem creating', 'Problem mounting', 'Grub2 installation failed',
          'Cannot perform this step yet', 'ERROR: An error occurred')
 
 rootfs = env.get('ROOTFS') or 'ext4'
+uefi = bool(env.get('UEFI'))
 
 def raid(ndisks):
     # a BIOS boot partition for grub2 (or an EFI system partition) and a
-    # Linux RAID partition on each disk
-    prep()
-    members = ['/dev/sd%s2' % chr(ord('a') + n) for n in range(ndisks)]
+    # Linux RAID partition on each disk. prep() names the disks in disk
+    # order: the kernel names don't always follow it
+    disks = prep()
+    if len(disks) != ndisks:
+        sys.exit("driver: expected %d disks from the partitioning, got %s" % (ndisks, disks))
+    members = [d + '2' for d in disks]
     t.send('W'); t.send(ENTER)          # W: software RAID
     t.expect('Create a new RAID array', 60)
     t.send(ENTER)                       # Create (the only entry)
@@ -145,8 +150,9 @@ def raid(ndisks):
     t.expect('Step 3 of 8', 60)
     start_partitions()
     assign('md0', rootfs, '/')
-    if env['LOADER'] == 'systemd':
-        assign('sda1', 'vfat', '/boot') # the first disk's EFI system partition
+    if uefi:
+        # the first disk's EFI system partition: -x keeps that disk
+        assign(disks[0][len('/dev/'):] + '1', 'vfat', '/boot')
     done_partitions()
 
 def single():
@@ -167,6 +173,9 @@ def prep():
     print("driver: partitioned the disks: " + (r.stdout.strip() or r.stderr.strip()), flush=True)
     if r.returncode != 0:
         sys.exit("driver: partitioning through the guest agent failed")
+    # "disks: /dev/sdX ..." (RAID): the members in disk order
+    m = re.search(r'disks:((?: /dev/\w+)+)', r.stdout)
+    return m.group(1).split() if m else []
 
 def start_partitions():
     t.send('M'); t.send(ENTER)          # M: filesystems and mount points
@@ -231,12 +240,15 @@ def drive(sock_path, log_path, phase):
         t.send(ENTER)                       # L: boot loader
         t.expect('Boot loader menu', 60)
         t.send('S' if env['LOADER'] == 'systemd' else 'G'); t.send(ENTER)
-        if env['LOADER'] == 'grub2':
+        if env['LOADER'] == 'grub2' and not uefi:
+            # BIOS: which disk(s) grub2 goes on, asked here and not during
+            # the install
             t.expect('grub2 MBR install', 60)
             t.send(ENTER)                   # the root disk
-        t.expect('Step 7 of 8', 60)
+        # under UEFI grub2 goes on the EFI system partition: no disk to ask
+        t.expect('Step 7 of 8', 60, ('grub2 MBR install',) if uefi else ())
         t.send(ENTER)                       # T: install lunar
-        if env['ROOTFS'] and not env.get('RAID') and env['LOADER'] == 'systemd':
+        if env['ROOTFS'] and not env.get('RAID') and uefi:
             # no /boot yet: the install step must refuse before formatting
             # anything, and No (the default) goes back to the menu
             t.expect('no /boot partition is selected', 60, ('You should now be ready',))
@@ -263,7 +275,9 @@ def drive(sock_path, log_path, phase):
             t.expect('could not be installed', 60)
             print("driver: the installer reported the boot loader failure", flush=True)
             t.send(ENTER)
-        t.expect('Step 8 of 8', int(env['TRANSFER_MIN']) * 60, fails)
+        # the install asks nothing more: a dialog now (the grub2 disk) would
+        # wait for an answer until the transfer timeout
+        t.expect('Step 8 of 8', int(env['TRANSFER_MIN']) * 60, fails + ('grub2 MBR install',))
         if env.get('BREAKBOOT'):
             # leaving must warn, and No (the default) goes back to the menu
             t.send('Z'); t.send(ENTER)
