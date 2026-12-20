@@ -26,8 +26,11 @@ would, over the serial console, and checks the installed system:
 4. Checks through the guest agent: systemd reports `running`, no failed
    units, / is on the installed disk (not the live boot), / has the expected
    filesystem, swap is active, `/bin` is merged into `/usr`; with `-u -g`,
-   the firmware booted Lunar's grub2 entry (`\EFI\lunar\grubx64.efi`). It
-   prints the kernel, command line, mounts and package count.
+   the firmware booted Lunar's grub2 entry (`\EFI\lunar\grubx64.efi`) and
+   `\EFI\BOOT\BOOTX64.EFI` is a grub2 fallback that reads this `/boot`. It
+   prints the kernel, command line, mounts and package count. With `-u -g`
+   it then deletes that entry and boots again: the firmware must find the
+   fallback.
 5. With `-x N`: removes RAID member disk N, boots again and checks that
    md0 comes up degraded and the system still reaches `running`.
 
@@ -50,7 +53,7 @@ The options that pick what gets tested:
 |---------|-----------------------------------------------------------------------------------------------------------------------------------------|
 | (none)  | BIOS (SeaBIOS), grub2 in the MBR, a virtio SCSI disk, express partitioning                                                              |
 | `-u`    | UEFI (OVMF, q35) and systemd-boot                                                                                                       |
-| `-g`    | with `-u`: grub2 instead of systemd-boot; the installer must not ask for a grub2 disk, and the firmware must boot Lunar's entry        |
+| `-g`    | with `-u`: grub2 instead of systemd-boot; no grub2 disk question, Lunar's entry booted, then a boot through the fallback without it  |
 | `-n`    | an NVMe disk (`/dev/nvme0n1pN` names)                                                                                                   |
 | `-r N`  | / on an md RAID array over N disks, made in the installer's RAID step; the disks are found by their serials, as the kernel names vary   |
 | `-l 5`  | RAID5 instead of RAID1 (needs `-r 3` or more)                                                                                           |
@@ -104,7 +107,7 @@ weekly build covers.
 | `scsi-bios`      | (defaults)          | the basic BIOS install: grub2, express partitioning                                                |
 | `scsi-uefi`      | `-u`                | the basic UEFI install: ESP as /boot, systemd-boot                                                 |
 | `nvme-bios`      | `-n`                | NVMe partition names, grub2 on NVMe                                                                |
-| `nvme-uefi-grub2`| `-n -u -g`          | the same with UEFI and grub2: no disk question, grub2's EFI boot entry is the one booted           |
+| `nvme-uefi-grub2`| `-n -u -g`          | the same with UEFI and grub2: no disk question, its EFI entry booted, the fallback boots without it |
 | `raid1-bios`     | `-r 2`              | / on RAID1, grub2 on every member disk, md in the initramfs                                        |
 | `raid5-bios`     | `-r 3 -l 5`         | / on RAID5                                                                                         |
 | `raid1-uefi`     | `-r 2 -u`           | RAID1 root with the ESP outside the array                                                          |

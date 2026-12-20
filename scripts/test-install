@@ -45,8 +45,11 @@
 #               x86_64 ISOs only. Default: BIOS (SeaBIOS) and grub2
 #   -g          with -u: install grub2 instead of systemd-boot. The
 #               installer must not ask for a disk for it (that is BIOS
-#               only), and the firmware must boot Lunar's grub2 entry
-#               (\EFI\lunar\grubx64.efi)
+#               only), the firmware must boot Lunar's grub2 entry
+#               (\EFI\lunar\grubx64.efi) and \EFI\BOOT\BOOTX64.EFI must
+#               be a grub2 fallback that reads this /boot. After the
+#               checks the entry is deleted, as firmware that loses it
+#               would, and the system must boot again through the fallback
 #   -n          install to an NVMe disk (QEMU nvme device; with proxmox it
 #               is added through the VM's "args", so STORAGE must give a
 #               file or block device path) instead of a virtio SCSI disk
@@ -661,6 +664,11 @@ wait_installed 600 || {
 stop_console
 PHASE="checks through the guest agent"
 
+# the boot entry the firmware booted (BootCurrent), and the removable media
+# path \EFI\BOOT\BOOTX64.EFI, marked when it reads this /boot (it embeds
+# that filesystem's UUID): the grub2 fallback
+EFI_CHECKS='[ ! -d /sys/firmware/efi ] || echo "efi boot: $(c=$(efibootmgr 2> /dev/null | sed -n "s/^BootCurrent: //p"); efibootmgr -v 2> /dev/null | grep "^Boot${c:-none}" | cut -c1-200)"
+[ ! -d /sys/firmware/efi ] || echo "efi fallback: $(f=$(find /boot -maxdepth 3 -ipath /boot/efi/boot/bootx64.efi | head -n 1); [ -z "$f" ] || { echo "$f"; grep -qaiF "$(findmnt -no UUID /boot)" "$f" && echo "(reads this /boot)"; } | xargs)"'
 CHECKS='echo "state: $(systemctl is-system-running --wait)"
 echo "kernel: $(uname -rm)"
 echo "cmdline: $(cat /proc/cmdline)"
@@ -673,7 +681,7 @@ echo "tainted: $(systemctl show -p Tainted --value)"
 echo "packages: $(wc -l < /var/state/lunar/packages)"
 echo "failed units: $(systemctl --failed --no-legend --plain | cut -d" " -f1 | xargs)"
 [ ! -e /proc/mdstat ] || echo "mdstat: $(grep "^md" /proc/mdstat | xargs)"
-[ ! -d /sys/firmware/efi ] || echo "efi boot: $(c=$(efibootmgr 2> /dev/null | sed -n "s/^BootCurrent: //p"); efibootmgr -v 2> /dev/null | grep "^Boot${c:-none}" | cut -c1-200)"'
+'"$EFI_CHECKS"
 OUT=$($GUEST --timeout 300 -- bash -c "$CHECKS" | json_out) ||
   die "running the checks through the guest agent failed"
 echo "$OUT" | sed 's/^/  /'
@@ -726,6 +734,9 @@ if [ -n "$UEFI" ] && [ "$LOADER" = grub2 ]; then
   EFIBOOT=$(echo "$OUT" | sed -n 's/^efi boot: //p')
   [[ ${EFIBOOT,,} == *'\efi\lunar\grubx64.efi'* ]] ||
     PROBLEMS+=("the firmware didn't boot Lunar's grub2 entry (\\EFI\\lunar\\grubx64.efi) but: ${EFIBOOT:-no BootCurrent entry}")
+  EFIFALLBACK=$(echo "$OUT" | sed -n 's/^efi fallback: //p')
+  [[ $EFIFALLBACK == *"(reads this /boot)"* ]] ||
+    PROBLEMS+=("no grub2 fallback \\EFI\\BOOT\\BOOTX64.EFI that reads this /boot: ${EFIFALLBACK:-none}")
 fi
 # express partitioning makes a swap partition, the other ways a swap file
 [ -n "$SWAP" ] || PROBLEMS+=("no active swap")
@@ -753,7 +764,55 @@ else
   for p in "${PROBLEMS[@]}"; do msg "FAIL: $p"; done
   guest_diag
 fi
+# UEFI with grub2: drop Lunar's boot entry, as firmware that loses it
+# would, so the next boot has to go through the fallback
+if [ "$RESULT" -eq 0 ] && [ -n "$UEFI" ] && [ "$LOADER" = grub2 ]; then
+  msg "deleting Lunar's EFI boot entry (the boot entries left):"
+  $GUEST --timeout 60 -- sh -ec 'for b in $(efibootmgr -v | grep -i "efi.lunar.grubx64.efi" | cut -c5-8); do efibootmgr -q -b $b -B; done; efibootmgr' |
+    json_all | sed 's/^/    /' || die "deleting the boot entry through the guest agent failed"
+fi
 be_shutdown
+
+# ---------------------------------------------------------------- fallback
+if [ "$RESULT" -eq 0 ] && [ -n "$UEFI" ] && [ "$LOADER" = grub2 ]; then
+  RESULT=1
+  PHASE="boot through the grub2 fallback without Lunar's EFI boot entry"
+  msg "booting again without Lunar's EFI boot entry: the firmware must find the fallback"
+  echo "=== boot without Lunar's EFI boot entry ===" >> "$LOG"
+  record_console
+  START=$(date +%s)
+  be_start
+  if ! wait_installed 360; then
+    stop_console
+    msg "FAIL: no installed system came up within 6 minutes without Lunar's EFI boot entry; the console showed:"
+    console_tail
+    exit 1
+  fi
+  msg "booted without Lunar's EFI boot entry after $(($(date +%s) - START)) s (VM start to guest agent)"
+  FOUT=$($GUEST --timeout 300 -- bash -c 'echo "state: $(systemctl is-system-running --wait)"
+echo "root: $(findmnt -no SOURCE /)"
+'"$EFI_CHECKS" | json_out) ||
+    die "running the checks through the guest agent failed"
+  stop_console
+  echo "$FOUT" | sed 's/^/  /'
+  PROBLEMS=()
+  FROOT=$(echo "$FOUT" | sed -n 's/^root: //p')
+  FEFI=$(echo "$FOUT" | sed -n 's/^efi boot: //p')
+  case $FROOT in
+    "$DISK_DEV"[0-9]*|"$DISK_DEV"p[0-9]*) ;;
+    *) PROBLEMS+=("root is on \"$FROOT\", not on the installed disk $DISK_DEV") ;;
+  esac
+  [[ ${FEFI,,} != *'\efi\lunar\grubx64.efi'* ]] ||
+    PROBLEMS+=("the firmware still booted Lunar's EFI boot entry, deleting it didn't work: $FEFI")
+  if [ ${#PROBLEMS[@]} -eq 0 ]; then
+    RESULT=0
+    msg "PASS: without Lunar's EFI boot entry the firmware boots the grub2 fallback (BootCurrent: ${FEFI:-none}; systemd: $(echo "$FOUT" | sed -n 's/^state: //p'))"
+  else
+    for p in "${PROBLEMS[@]}"; do msg "FAIL (fallback): $p"; done
+    guest_diag
+  fi
+  be_shutdown
+fi
 
 # ---------------------------------------------------------------- degraded
 if [ -n "$DEGRADE" ] && [ "$RESULT" -eq 0 ]; then

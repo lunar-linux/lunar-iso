@@ -30,6 +30,36 @@ ask_grub2_disc()
   fi
 }
 
+# install_grub2_fallback - UEFI: grub2 also on the removable media path
+# (\EFI\BOOT\BOOTX64.EFI), which firmware boots from a disk without a
+# working boot entry, so the system still boots when the firmware loses
+# Lunar's entry or never saves it. Only when that path is free or holds an
+# earlier Lunar grub2: one that reads this /boot (grub embeds the UUID of
+# the filesystem it loads grub.cfg and its modules from), which must match
+# the modules grub-install just put there. Otherwise the file belongs to
+# another system and is left alone
+install_grub2_fallback()
+{
+  local NAME FALLBACK UUID
+
+  case $(uname -m) in
+    x86_64)  NAME=bootx64.efi  ;;
+    i?86)    NAME=bootia32.efi ;;
+    aarch64) NAME=bootaa64.efi ;;
+    *)       return 0          ;;
+  esac
+  # FAT ignores case: find the file however it is spelled
+  FALLBACK=$(find $TARGET/boot -maxdepth 3 -ipath "$TARGET/boot/efi/boot/$NAME" 2> /dev/null | head -n 1)
+  UUID=$(findmnt -no UUID $TARGET/boot 2> /dev/null)
+  if [ -n "$FALLBACK" ] && ! { [ -n "$UUID" ] && grep -qaiF "$UUID" "$FALLBACK"; }; then
+    echo "grub2: $FALLBACK belongs to another system, not installing the fallback; Lunar boots through its EFI boot entry only" >> $LOG
+    return 0
+  fi
+  chroot_run grub-install --efi-directory=/boot --removable --no-nvram >> $LOG 2>&1 ||
+    echo "grub2: installing the fallback \\EFI\\BOOT\\${NAME^^} failed; Lunar boots through its EFI boot entry only" >> $LOG
+  return 0
+}
+
 install_grub2()
 {
   local DISC
@@ -74,8 +104,9 @@ install_grub2()
       # id is the \EFI\ directory and the entry's label; without it
       # grub-install takes GRUB_DISTRIBUTOR, which a serial console install
       # leaves out of /etc/default/grub
-      chroot_run grub-install --efi-directory=/boot --bootloader-id=lunar >> $LOG 2>&1
-      return $?
+      chroot_run grub-install --efi-directory=/boot --bootloader-id=lunar >> $LOG 2>&1 || return 1
+      install_grub2_fallback
+      return 0
     else
       msgbox "Grub2 installation failed.  This is an EFI system, but no VFAT boot partition has been detected.  You need to create a VFAT /boot partition large enough for the EFI data, your kernels and the initramfs."
       return 1
