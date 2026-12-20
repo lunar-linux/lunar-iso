@@ -7,6 +7,7 @@
 # portions Copyright 2003-2004 by tchan, kc8apf             #
 # portions Copyright 2004-2007 by Auke Kok                  #
 # portions Copyright 2008-2017 by Stefan Wold               #
+# portions Copyright 2023-2026 by Dave Brown
 #                                                           #
 #############################################################
 #                                                           #
@@ -17,6 +18,8 @@
 install_grub2()
 {
   local DISC
+  local efipart
+  local efibootnum
 
   if ! pkg_avail grub2 ; then
     return
@@ -33,27 +36,42 @@ install_grub2()
       ;;
   esac
 
-  if [[ ! -v MBR ]]
-  then
-    DISC=$(boot_disks $ROOT)
-    MBR=$($DIALOG --title "grub2 MBR install" --menu "" 0 0 0 \
-      "$DISC" "Install grub2 MBR on this device$([[ $DISC == *,* ]] && echo " (each RAID member disk)")" \
-      "C"     "Change grub2 MBR install device")
-    if [ "$MBR" = "C" ]; then
-      MBR=$(inputbox "Please enter a device where to install the grub2 MBR" "")
-    fi
-  fi
-
   if [[ -d /sys/firmware/efi ]]
   then
-    if grep '/mnt/boot vfat' /proc/mounts > /dev/null 2>&1
+	# grab the first thing that looks like the EFI partition (maybe /boot and the EFI part
+	# are separate, most other distros like to do it that way)
+	efipart=$(awk '$2 ~ /\/mnt\/boot/ && $3 == "vfat" { print $2;exit; }' /proc/self/mounts)
+
+	if [ -n "$efipart" ]
     then
+	  # clear out previous grub entries first just in case (grub-install doesn't
+	  # always react well upon finding another grub present with some EFI firmwares)
+	  efibootnum=$(efibootmgr | awk '/grubx64.efi$/ {
+		if(match($1,/[0-9]+/)) {
+		  print substr($1, RSTART, RLENGTH);
+		}
+	  }')
+	  efibootmgr -b $efibootnum -B
+
+	  # and finally install, hopefully without any further confusion
       chroot_run grub-install --efi-directory=/boot $MBR >> $LOG 2>&1
+	  return $?
     else
       msgbox "Grub2 installation failed.  This is an EFI system, but no VFAT boot partition has been detected.  You need to create a VFAT /boot partition large enough for the EFI data, your kernels and the initramfs."
       return 1
     fi
   else
+    if [[ ! -v MBR ]]
+    then
+      DISC=$(boot_disks $ROOT)
+      MBR=$($DIALOG --title "grub2 MBR install" --menu "" 0 0 0 \
+        "$DISC" "Install grub2 MBR on this device$([[ $DISC == *,* ]] && echo " (each RAID member disk)")" \
+        "C"     "Change grub2 MBR install device")
+      if [ "$MBR" = "C" ]; then
+        MBR=$(inputbox "Please enter a device where to install the grub2 MBR" "")
+      fi
+    fi
+
     # one disk, or a comma separated list (the member disks of an md
     # root); the installer's IFS has no space, so split on the commas
     local DISCS
