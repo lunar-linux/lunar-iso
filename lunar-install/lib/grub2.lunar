@@ -112,8 +112,13 @@ install_grub2()
       return 1
     fi
   else
-    # select_bootloader asks; BOOTLOADER set beforehand skips that step
-    [[ -v MBR ]] || ask_grub2_disc
+    # select_bootloader asked for the disk. Without one (BOOTLOADER set in
+    # the config, or the question cancelled) nothing would be installed:
+    # fail, and the boot loader step (L) asks again
+    if [ -z "$MBR" ]; then
+      msgbox "No disk was chosen for grub2, so it can't be installed."
+      return 1
+    fi
 
     # one disk, or a comma separated list (the member disks of an md
     # root); the installer's IFS has no space, so split on the commas
