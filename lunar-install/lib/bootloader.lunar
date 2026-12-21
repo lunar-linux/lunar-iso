@@ -39,6 +39,12 @@ select_bootloader() {
         B) BOOTLOADER=grub    ;;
         N) BOOTLOADER=none    ;;
     esac
+    # grub2 under BIOS: ask for its disk here, with the other choices, so
+    # the install itself asks nothing, and a retry from this step can pick
+    # another disk. Under UEFI it goes on the EFI system partition (/boot)
+    if [ "$BOOTLOADER" = grub2 ] && [ ! -d /sys/firmware/efi ]; then
+      ask_grub2_disc
+    fi
     if (( STEP == 6 )); then
       (( STEP++ ))
     fi

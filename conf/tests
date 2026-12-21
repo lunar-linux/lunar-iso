@@ -19,7 +19,9 @@
 scsi-bios         smoke,pr,full
 scsi-uefi         smoke,pr,full   -u
 nvme-bios         pr,full         -n
-nvme-uefi         pr,full         -n -u
+# grub2 under UEFI (-g): no disk question, Lunar's EFI boot entry, and a
+# second boot through the fallback BOOTX64.EFI with that entry deleted
+nvme-uefi-grub2   pr,full         -n -u -g
 raid1-bios        pr,full         -r 2
 raid5-bios        pr,full         -r 3 -l 5
 raid1-uefi        pr,full         -r 2 -u

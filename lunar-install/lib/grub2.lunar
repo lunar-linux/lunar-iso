@@ -15,61 +15,163 @@
 #                                                           #
 #############################################################
 
+# ask_grub2_disc - BIOS: set MBR to the disk(s) grub2 goes on, the root
+# disk or, for an md root, its member disks (comma separated)
+ask_grub2_disc()
+{
+  local DISC
+
+  DISC=$(boot_disks $ROOT)
+  MBR=$($DIALOG --title "grub2 MBR install" --menu "" 0 0 0 \
+    "$DISC" "Install grub2 MBR on this device$([[ $DISC == *,* ]] && echo " (each RAID member disk)")" \
+    "C"     "Change grub2 MBR install device")
+  if [ "$MBR" = "C" ]; then
+    MBR=$(inputbox "Please enter a device where to install the grub2 MBR" "")
+  fi
+}
+
+# add_grub2_efi_entry - UEFI: the firmware boot entry "Lunar Linux" for
+# \EFI\lunar\grubx64.efi on the EFI system partition (/boot), first in
+# BootOrder. Read back afterwards, as some firmware doesn't keep it; fails
+# when it isn't there
+add_grub2_efi_entry()
+{
+  local PART DISK PARTNUM
+
+  PART=$(findmnt -no SOURCE $TARGET/boot 2> /dev/null)
+  DISK=$(lsblk -no PKNAME "$PART" 2> /dev/null | head -n 1)
+  PARTNUM=$(cat /sys/class/block/${PART##*/}/partition 2> /dev/null)
+  if [ -z "$DISK" ] || [ -z "$PARTNUM" ]; then
+    echo "grub2: can't tell the disk and partition number of /boot (${PART:-not mounted}), no EFI boot entry" >> $LOG
+    return 1
+  fi
+  efibootmgr -q -c -d /dev/$DISK -p $PARTNUM -L "Lunar Linux" -l '\EFI\lunar\grubx64.efi' >> $LOG 2>&1
+  if ! efibootmgr -v 2> /dev/null | grep -qi 'efi.lunar.grubx64\.efi'; then
+    echo "grub2: the firmware didn't keep the EFI boot entry \"Lunar Linux\"" >> $LOG
+    return 1
+  fi
+  return 0
+}
+
+# grub2_efi_fallback - prints the file on the removable media path
+# (\EFI\BOOT\BOOTX64.EFI) of $TARGET/boot, if there is one
+grub2_efi_fallback()
+{
+  local NAME
+
+  case $(uname -m) in
+    x86_64)  NAME=bootx64.efi  ;;
+    i?86)    NAME=bootia32.efi ;;
+    aarch64) NAME=bootaa64.efi ;;
+    *)       return 1          ;;
+  esac
+  # FAT ignores case: find the file however it is spelled
+  find $TARGET/boot -maxdepth 3 -ipath "$TARGET/boot/efi/boot/$NAME" 2> /dev/null | head -n 1
+}
+
+# install_grub2_fallback - UEFI: grub2 also on the removable media path
+# (\EFI\BOOT\BOOTX64.EFI), which firmware boots from a disk without a
+# working boot entry, so the system still boots when the firmware loses
+# Lunar's entry or never saves it. $1 is the file there that belongs to
+# another system (see install_grub2), which is left alone; empty when the
+# path is free or holds an earlier Lunar grub2, which must be replaced to
+# match the modules grub-install just put in /boot/grub. Fails when no
+# fallback was installed
+install_grub2_fallback()
+{
+  if [ -n "$1" ]; then
+    echo "grub2: $1 belongs to another system, not installing the fallback; Lunar boots through its EFI boot entry only" >> $LOG
+    return 1
+  fi
+  if ! chroot_run grub-install --efi-directory=/boot --removable --no-nvram >> $LOG 2>&1; then
+    echo "grub2: installing the fallback on the removable media path failed; Lunar boots through its EFI boot entry only" >> $LOG
+    return 1
+  fi
+  return 0
+}
+
 install_grub2()
 {
   local DISC
   local efipart
   local efibootnum
+  local ENTRY FALLBACK FOREIGN
 
   if ! pkg_avail grub2 ; then
     return
   fi
 
+  # installing over a serial console: grub2 and the kernel on it too. Added
+  # to the grub2 module's /etc/default/grub (GRUB_DISTRIBUTOR and the rest
+  # stay; GRUB_TERMINAL overrides its terminal settings), once: a retry of
+  # the boot loader step comes here again
   case `tty` in
     /dev/ttyS*)
-      mkdir /mnt/etc/default
-      {
-        echo 'GRUB_CMDLINE_LINUX="console=tty1 console=ttyS0,38400n8"'
-        echo 'GRUB_TERMINAL="console serial"'
-        echo 'GRUB_SERIAL_COMMAND="serial --speed=38400 --unit=0 --word=8 --parity=no --stop=1"'
-      } > /mnt/etc/default/grub
+      mkdir -p $TARGET/etc/default
+      if ! grep -qs '^GRUB_TERMINAL="console serial"' $TARGET/etc/default/grub; then
+        {
+          echo '# serial console, set up by lunar-install'
+          echo 'GRUB_CMDLINE_LINUX="console=tty1 console=ttyS0,38400n8"'
+          echo 'GRUB_TERMINAL="console serial"'
+          echo 'GRUB_SERIAL_COMMAND="serial --speed=38400 --unit=0 --word=8 --parity=no --stop=1"'
+        } >> $TARGET/etc/default/grub
+      fi
       ;;
   esac
 
   if [[ -d /sys/firmware/efi ]]
   then
-	# grab the first thing that looks like the EFI partition (maybe /boot and the EFI part
-	# are separate, most other distros like to do it that way)
-	efipart=$(awk '$2 ~ /\/mnt\/boot/ && $3 == "vfat" { print $2;exit; }' /proc/self/mounts)
+    # grab the first thing that looks like the EFI partition (maybe /boot and the EFI part
+    # are separate, most other distros like to do it that way)
+    efipart=$(awk '$2 ~ /\/mnt\/boot/ && $3 == "vfat" { print $2;exit; }' /proc/self/mounts)
 
-	if [ -n "$efipart" ]
+    if [ -n "$efipart" ]
     then
-	  # clear out previous grub entries first just in case (grub-install doesn't
-	  # always react well upon finding another grub present with some EFI firmwares)
-	  efibootnum=$(efibootmgr | awk '/grubx64.efi$/ {
-		if(match($1,/[0-9]+/)) {
-		  print substr($1, RSTART, RLENGTH);
-		}
-	  }')
-	  efibootmgr -b $efibootnum -B
+      # clear out the boot entries of earlier Lunar installs first: with
+      # some EFI firmwares grub-install fails when one exists and deletes
+      # its own entry, so the new system doesn't boot. Only Lunar's own
+      # (\EFI\lunar\grubx64.efi): another system's grub must keep its entry.
+      # Boot numbers are hex; efibootmgr -v shows the loader path in every
+      # version
+      for efibootnum in $(efibootmgr -v 2> /dev/null |
+          sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\).*\\EFI\\lunar\\grubx64\.efi.*/\1/Ip'); do
+        efibootmgr -q -b "$efibootnum" -B >> $LOG 2>&1
+      done
 
-	  # and finally install, hopefully without any further confusion
-      chroot_run grub-install --efi-directory=/boot $MBR >> $LOG 2>&1
-	  return $?
+      # does the removable media path hold another system's boot loader?
+      # Anything there but a copy of the \EFI\lunar\grubx64.efi about to be
+      # replaced does: an earlier Lunar install put the same image in both
+      # (grub-mkimage output depends only on grub's version, its modules
+      # and where /boot/grub is; with /boot/grub on the ESP it embeds no
+      # UUID, only the partition, so the file can't be told by its content)
+      FOREIGN=$(grub2_efi_fallback)
+      if [ -n "$FOREIGN" ] && cmp -s "$FOREIGN" $TARGET/boot/EFI/lunar/grubx64.efi; then
+        FOREIGN=
+      fi
+
+      # and finally install, hopefully without any further confusion: into
+      # \EFI\lunar\, with the boot entry made here (grub-install would
+      # label it with the directory name), and the fallback. Either boots
+      # the system; with neither, nothing would
+      chroot_run grub-install --efi-directory=/boot --bootloader-id=lunar --no-nvram >> $LOG 2>&1 || return 1
+      add_grub2_efi_entry; ENTRY=$?
+      install_grub2_fallback "$FOREIGN"; FALLBACK=$?
+      if [ $ENTRY -ne 0 ] && [ $FALLBACK -ne 0 ]; then
+        echo "grub2: neither an EFI boot entry nor the fallback could be installed: the firmware won't find grub2" >> $LOG
+        return 1
+      fi
+      return 0
     else
       msgbox "Grub2 installation failed.  This is an EFI system, but no VFAT boot partition has been detected.  You need to create a VFAT /boot partition large enough for the EFI data, your kernels and the initramfs."
       return 1
     fi
   else
-    if [[ ! -v MBR ]]
-    then
-      DISC=$(boot_disks $ROOT)
-      MBR=$($DIALOG --title "grub2 MBR install" --menu "" 0 0 0 \
-        "$DISC" "Install grub2 MBR on this device$([[ $DISC == *,* ]] && echo " (each RAID member disk)")" \
-        "C"     "Change grub2 MBR install device")
-      if [ "$MBR" = "C" ]; then
-        MBR=$(inputbox "Please enter a device where to install the grub2 MBR" "")
-      fi
+    # select_bootloader asked for the disk. Without one (BOOTLOADER set in
+    # the config, or the question cancelled) nothing would be installed:
+    # fail, and the boot loader step (L) asks again
+    if [ -z "$MBR" ]; then
+      msgbox "No disk was chosen for grub2, so it can't be installed."
+      return 1
     fi
 
     # one disk, or a comma separated list (the member disks of an md

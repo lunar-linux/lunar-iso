@@ -43,6 +43,14 @@
 #               swap file takes about 7)
 #   -u          boot with UEFI (OVMF, q35) and install systemd-boot;
 #               x86_64 ISOs only. Default: BIOS (SeaBIOS) and grub2
+#   -g          with -u: install grub2 instead of systemd-boot. The
+#               installer must not ask for a disk for it (that is BIOS
+#               only), the firmware must boot Lunar's grub2 entry
+#               (\EFI\lunar\grubx64.efi, labelled "Lunar Linux") and
+#               \EFI\BOOT\BOOTX64.EFI must be a copy of it, the grub2
+#               fallback. After the checks the entry is deleted, as
+#               firmware that loses it would, and the system must boot
+#               again through the fallback
 #   -n          install to an NVMe disk (QEMU nvme device; with proxmox it
 #               is added through the VM's "args", so STORAGE must give a
 #               file or block device path) instead of a virtio SCSI disk
@@ -51,8 +59,11 @@
 #               then the installer's RAID step (W) creates md0 and / goes on
 #               it. Each disk gets a GPT with a BIOS boot partition (BIOS,
 #               grub2 goes on every member disk) or a 512 MiB EFI system
-#               partition (UEFI, -u: the first disk's is /boot for
-#               systemd-boot), then a Linux RAID partition. SCSI disks only
+#               partition (UEFI, -u: the first disk's is /boot), then a
+#               Linux RAID partition. SCSI disks only. The disks have the
+#               serials lunar-test-disk0 ... and are found by them in the
+#               live system: the kernel names (sda, sdb, ...) don't always
+#               follow the disk order
 #   -l LEVEL    RAID level for -r: 1 (default) or 5 (needs 3 or more disks)
 #   -B          with -r and BIOS: leave out the BIOS boot partitions, so
 #               grub2 can't be installed. Checks that the installer says so
@@ -70,8 +81,9 @@
 #               /boot. With -r, md0 is formatted as FS. Checks that / is FS
 #               and that the swap file is active. SCSI disks only
 #   -x N        with -r, after the checks pass: remove member disk N (0 is
-#               the first, /dev/sda) from the VM, boot again and check that
-#               the system comes up with md0 active but degraded
+#               the first, with /boot under UEFI) from the VM, boot again
+#               and check that the system comes up with md0 active but
+#               degraded
 #   -p PASS     root password to set (default: lunar-test)
 #   -t MIN      timeout for the package transfer (default: 60)
 #   -T MIN      time limit for the whole test (default: 45): past it the
@@ -85,8 +97,8 @@
 # Every wait reports once a minute what it waits for and the last console
 # output, so a hang shows while it happens.
 #
-# Checks: with BIOS, root logs in on the serial console (the installer sets
-# up a serial console for grub2); with both, the guest agent reports the
+# Checks: with grub2, root logs in on the serial console (the installer
+# sets up a serial console for grub2); with both, the guest agent reports the
 # system state, the mounts, swap, merged /usr and failed units. Swap must
 # be active and / must be ext4 (or the -f filesystem). On a merged /usr,
 # /usr/sbin must be a symlink to bin and systemd must not report the
@@ -104,11 +116,11 @@
 set -o pipefail
 
 HOST=qemu VMID='' WORK='' DISK_STORAGE=local-lvm ISO_STORAGE=local BRIDGE=vmbr0 VLAN=210 MEM=2048 CORES=2
-DISK_GB=10 UEFI='' NVME='' ROOTFS='' RAID='' LEVEL=1 DEGRADE='' BREAKBOOT='' PASSWORD=lunar-test TRANSFER_MIN=60 TOTAL_MIN=45 KEEP='' LOG=''
+DISK_GB=10 UEFI='' GRUB_UEFI='' NVME='' ROOTFS='' RAID='' LEVEL=1 DEGRADE='' BREAKBOOT='' PASSWORD=lunar-test TRANSFER_MIN=60 TOTAL_MIN=45 KEEP='' LOG=''
 
 usage() { sed -n '3,/^set -o/p' "$0" | sed -e '/^set -o/d' -e 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
-while getopts "H:i:w:s:S:b:v:m:c:d:unr:l:f:x:Bp:t:T:ko:h" opt; do
+while getopts "H:i:w:s:S:b:v:m:c:d:ugnr:l:f:x:Bp:t:T:ko:h" opt; do
   case $opt in
     H) HOST=$OPTARG ;;
     i) VMID=$OPTARG ;;
@@ -121,6 +133,7 @@ while getopts "H:i:w:s:S:b:v:m:c:d:unr:l:f:x:Bp:t:T:ko:h" opt; do
     c) CORES=$OPTARG ;;
     d) DISK_GB=$OPTARG ;;
     u) UEFI=1 ;;
+    g) GRUB_UEFI=1 ;;
     n) NVME=1 ;;
     r) RAID=$OPTARG ;;
     l) LEVEL=$OPTARG ;;
@@ -168,6 +181,7 @@ if [ -n "$DEGRADE" ]; then
   [ -n "$RAID" ] || die "-x needs -r"
   [[ $DEGRADE =~ ^[0-9]+$ ]] && [ "$DEGRADE" -lt "$RAID" ] || die "-x takes a member disk from 0 to $((RAID - 1))"
 fi
+[ -z "$GRUB_UEFI" ] || [ -n "$UEFI" ] || die "-g needs -u (grub2 is the BIOS boot loader already)"
 [[ $TOTAL_MIN =~ ^[0-9]+$ ]] && [ "$TOTAL_MIN" -gt 0 ] || die "-T takes a number of minutes"
 ISO=$1
 
@@ -176,7 +190,7 @@ DRIVER=$(dirname "$(readlink -f "$0")")/test-install-driver.py
 command -v python3 > /dev/null || die "python3 not found"
 
 LOADER=grub2
-[ -z "$UEFI" ] || LOADER=systemd
+[ -z "$UEFI" ] || [ -n "$GRUB_UEFI" ] || LOADER=systemd
 NDISKS=${RAID:-1}
 
 # ================================================================ hosts
@@ -230,16 +244,17 @@ proxmox_create() {
     firmware=(--bios ovmf --machine q35 --efidisk0 "$DISK_STORAGE:1,efitype=4m,pre-enrolled-keys=0")
   # The empty disk comes first in the boot order: the first boot falls
   # through to the CD, the reboot after the installation boots the disk.
-  local disk=(--scsihw virtio-scsi-single --scsi0 "$DISK_STORAGE:$DISK_GB")
+  local disk=(--scsihw virtio-scsi-single --scsi0 "$DISK_STORAGE:$DISK_GB,serial=lunar-test-disk0")
   local boot="order=scsi0;ide2" n
   if [ -n "$RAID" ]; then
-    # the members: scsi0 (/dev/sda) ... scsiN-1
+    # the members: scsi0 ... scsiN-1, serials lunar-test-disk0 ... (the
+    # live system finds them by those: its sda isn't always scsi0)
     # Every member goes in the boot order: SeaBIOS gives BIOS drive numbers
     # only to the devices in it (Proxmox boots strictly), and grub needs to
     # see enough members to read the array (two of three for RAID5)
     boot="order=scsi0"
     for ((n = 1; n < RAID; n++)); do
-      disk+=(--"scsi$n" "$DISK_STORAGE:$DISK_GB")
+      disk+=(--"scsi$n" "$DISK_STORAGE:$DISK_GB,serial=lunar-test-disk$n")
       boot+=";scsi$n"
     done
     boot+=";ide2"
@@ -364,7 +379,7 @@ qemu_start() {
     for ((n = 0; n < NDISKS; n++)); do
       [ "$n" != "$skip" ] || continue
       args+=(-drive "file=$WORK/disk$n.qcow2,if=none,id=disk$n,format=qcow2,cache=unsafe,discard=unmap"
-             -device "scsi-hd,drive=disk$n,bus=scsi.0,channel=0,scsi-id=$n,lun=0,bootindex=$((n + 1))")
+             -device "scsi-hd,drive=disk$n,bus=scsi.0,channel=0,scsi-id=$n,lun=0,serial=lunar-test-disk$n,bootindex=$((n + 1))")
     done
   fi
   args+=(-drive "file=$ISO,if=none,id=cd0,media=cdrom,readonly=on"
@@ -478,7 +493,7 @@ WATCHDOG=$!
 
 be_create
 LOG=${LOG:-$PWD/test-install-$VMID.log}
-msg "created VM $VMID on $HOST ($( [ -n "$UEFI" ] && echo UEFI || echo BIOS ), $MEM MB, $CORES cores, $( [ -n "$RAID" ] && echo "RAID$LEVEL over $RAID x ")$DISK_GB GB $( [ -n "$NVME" ] && echo NVMe || echo SCSI) disk${ROOTFS:+, / on $ROOTFS}) from $ISO_NAME"
+msg "created VM $VMID on $HOST ($( [ -n "$UEFI" ] && echo UEFI || echo BIOS ), $LOADER, $MEM MB, $CORES cores, $( [ -n "$RAID" ] && echo "RAID$LEVEL over $RAID x ")$DISK_GB GB $( [ -n "$NVME" ] && echo NVMe || echo SCSI) disk${ROOTFS:+, / on $ROOTFS}) from $ISO_NAME"
 
 # json_out: the command output from GUEST's JSON
 json_out() { python3 -c 'import json, sys; print(json.load(sys.stdin).get("out-data", ""), end="")'; }
@@ -522,20 +537,28 @@ if [ -n "$RAID" ]; then
   # -B: an empty 1 MiB partition of no special type, so the RAID partition
   # keeps its number and grub2 has nowhere to embed its core image
   [ -z "$BREAKBOOT" ] || FIRST_PART=",1MiB,0FC63DAF-8483-4772-8E79-3D69D8477DE4"
-  MEMBERS=''
-  for ((n = 0; n < RAID; n++)); do
-    MEMBERS+=" /dev/sd$(printf "\\$(printf %o $((97 + n)))")"
-  done
+  # The members by their serials (lunar-test-disk0 ...), in disk order:
+  # the kernel names don't always follow it, and disk 0 must get /boot,
+  # which -x removes the others around. Guest shell code; prints the names
+  # as "disks: /dev/sdX ..." for the driver
+  MEMBERS='MEMBERS=
+for n in'" $(seq -s ' ' 0 $((RAID - 1)))"'; do
+  set -- /dev/disk/by-id/scsi-*_lunar-test-disk$n
+  [ -b "$1" ] || { echo "no disk with the serial lunar-test-disk$n"; exit 1; }
+  MEMBERS="$MEMBERS $(readlink -f "$1")"
+done
+echo "disks:$MEMBERS"'
   PREP=$(mktemp "${TMPDIR:-/tmp}/test-install-prep-XXXXXX.sh")
+  # MEMBERS goes in a sh -c argument: quoted for the host shell
   cat > "$PREP" << PREPEOF
 for _ in \$(seq 60); do $AGENT_PING > /dev/null 2>&1 && break; sleep 2; done
-$GUEST --timeout 120 -- sh -ec '
-for d in$MEMBERS; do
-  wipefs -qa \$d
-  printf "label: gpt\\n$FIRST_PART\\n,,A19D880F-05FC-4D3B-A006-743F0F84911E\\n" | sfdisk -q \$d
+$GUEST --timeout 120 -- sh -ec $(printf %q "$MEMBERS"'
+for d in $MEMBERS; do
+  wipefs -qa $d
+  printf "label: gpt\n'"$FIRST_PART"'\n,,A19D880F-05FC-4D3B-A006-743F0F84911E\n" | sfdisk -q $d
 done
 udevadm settle
-lsblk -rno NAME$MEMBERS | xargs' |
+lsblk -rno NAME $MEMBERS | xargs') |
   $JSON_ALL
 PREPEOF
   RAID_PREP="bash $PREP"
@@ -543,13 +566,13 @@ PREPEOF
     # -B: what the user does in the shell, make partition 1 BIOS boot
     FIX=$(mktemp "${TMPDIR:-/tmp}/test-install-fix-XXXXXX.sh")
     cat > "$FIX" << FIXEOF
-$GUEST --timeout 120 -- sh -ec '
-for d in$MEMBERS; do
-  sfdisk -q --part-type \$d 1 21686148-6449-6E6F-744E-656564454649
-  udevadm trigger --action=change \${d}1
+$GUEST --timeout 120 -- sh -ec $(printf %q "$MEMBERS"'
+for d in $MEMBERS; do
+  sfdisk -q --part-type $d 1 21686148-6449-6E6F-744E-656564454649
+  udevadm trigger --action=change ${d}1
 done
 udevadm settle
-lsblk -rno NAME,PARTTYPENAME$MEMBERS | grep 1 | xargs' |
+lsblk -rno NAME,PARTTYPENAME $MEMBERS | grep 1 | xargs') |
   $JSON_ALL
 FIXEOF
     RAID_FIX="bash $FIX"
@@ -573,7 +596,7 @@ fi
 
 # ---------------------------------------------------------------- driver
 drive() {
-  PASSWORD=$PASSWORD LOADER=$LOADER TRANSFER_MIN=$TRANSFER_MIN RAID=$RAID RAID_LEVEL=$LEVEL ROOTFS=$ROOTFS RAID_PREP=$RAID_PREP BREAKBOOT=$BREAKBOOT RAID_FIX=$RAID_FIX \
+  PASSWORD=$PASSWORD LOADER=$LOADER UEFI=$UEFI TRANSFER_MIN=$TRANSFER_MIN RAID=$RAID RAID_LEVEL=$LEVEL ROOTFS=$ROOTFS RAID_PREP=$RAID_PREP BREAKBOOT=$BREAKBOOT RAID_FIX=$RAID_FIX \
     python3 -u "$DRIVER" drive "$SERIAL" "$LOG" "$1"
 }
 
@@ -588,8 +611,8 @@ drive install || die "installation failed (see $LOG)"
   msg "boot loader failure: reported, leaving warned, retry after fixing the disks worked"
 
 # ---------------------------------------------------------------- check
-# The installer reboots into the installed system. With grub2 (BIOS) the
-# installer has put the console on serial, so root logs in there. The
+# The installer reboots into the installed system. With grub2 (BIOS or
+# UEFI) the installer has put the console on serial, so root logs in there. The
 # checks run through the guest agent, which works with either firmware.
 if [ "$LOADER" = "grub2" ]; then
   PHASE="root login on the serial console of the installed system"
@@ -642,6 +665,12 @@ wait_installed 600 || {
 stop_console
 PHASE="checks through the guest agent"
 
+# the boot entry the firmware booted (BootCurrent), and the removable media
+# path \EFI\BOOT\BOOTX64.EFI, marked when it is a copy of Lunar's
+# \EFI\lunar\grubx64.efi: the grub2 fallback (grub-install builds the same
+# image for both; it embeds no UUID when /boot/grub is on the ESP)
+EFI_CHECKS='[ ! -d /sys/firmware/efi ] || echo "efi boot: $(c=$(efibootmgr 2> /dev/null | sed -n "s/^BootCurrent: //p"); efibootmgr -v 2> /dev/null | grep "^Boot${c:-none}" | cut -c1-200)"
+[ ! -d /sys/firmware/efi ] || echo "efi fallback: $(f=$(find /boot -maxdepth 3 -ipath /boot/efi/boot/bootx64.efi | head -n 1); [ -z "$f" ] || { echo "$f"; cmp -s "$f" /boot/EFI/lunar/grubx64.efi && echo "(a copy of Lunar grubx64.efi)"; } | xargs)"'
 CHECKS='echo "state: $(systemctl is-system-running --wait)"
 echo "kernel: $(uname -rm)"
 echo "cmdline: $(cat /proc/cmdline)"
@@ -653,7 +682,8 @@ echo "/usr/sbin: $(readlink /usr/sbin)"
 echo "tainted: $(systemctl show -p Tainted --value)"
 echo "packages: $(wc -l < /var/state/lunar/packages)"
 echo "failed units: $(systemctl --failed --no-legend --plain | cut -d" " -f1 | xargs)"
-[ ! -e /proc/mdstat ] || echo "mdstat: $(grep "^md" /proc/mdstat | xargs)"'
+[ ! -e /proc/mdstat ] || echo "mdstat: $(grep "^md" /proc/mdstat | xargs)"
+'"$EFI_CHECKS"
 OUT=$($GUEST --timeout 300 -- bash -c "$CHECKS" | json_out) ||
   die "running the checks through the guest agent failed"
 echo "$OUT" | sed 's/^/  /'
@@ -701,6 +731,18 @@ if [ -n "$RAID" ]; then
   [ "$(grep -o 'sd[a-z]2\[' <<< "$MDSTAT" | wc -l)" -eq "$RAID" ] ||
     PROBLEMS+=("md0 doesn't have all $RAID members: $MDSTAT")
 fi
+# UEFI with grub2: the firmware booted the entry grub-install made
+if [ -n "$UEFI" ] && [ "$LOADER" = grub2 ]; then
+  EFIBOOT=$(echo "$OUT" | sed -n 's/^efi boot: //p')
+  [[ ${EFIBOOT,,} == *'\efi\lunar\grubx64.efi'* ]] ||
+    PROBLEMS+=("the firmware didn't boot Lunar's grub2 entry (\\EFI\\lunar\\grubx64.efi) but: ${EFIBOOT:-no BootCurrent entry}")
+  # e.g. "Boot0005* Lunar Linux<TAB>HD(...)/\EFI\lunar\grubx64.efi"
+  [[ $EFIBOOT != *'\lunar\grubx64.efi'* ]] || [[ $EFIBOOT == Boot????"* Lunar Linux"[[:space:]]* ]] ||
+    PROBLEMS+=("Lunar's EFI boot entry isn't labelled \"Lunar Linux\": $EFIBOOT")
+  EFIFALLBACK=$(echo "$OUT" | sed -n 's/^efi fallback: //p')
+  [[ $EFIFALLBACK == *"(a copy of Lunar grubx64.efi)"* ]] ||
+    PROBLEMS+=("\\EFI\\BOOT\\BOOTX64.EFI isn't a copy of Lunar's grub2 (\\EFI\\lunar\\grubx64.efi): ${EFIFALLBACK:-none}")
+fi
 # express partitioning makes a swap partition, the other ways a swap file
 [ -n "$SWAP" ] || PROBLEMS+=("no active swap")
 [ "$ROOTFSTYPE" = "${ROOTFS:-ext4}" ] ||
@@ -727,12 +769,60 @@ else
   for p in "${PROBLEMS[@]}"; do msg "FAIL: $p"; done
   guest_diag
 fi
+# UEFI with grub2: drop Lunar's boot entry, as firmware that loses it
+# would, so the next boot has to go through the fallback
+if [ "$RESULT" -eq 0 ] && [ -n "$UEFI" ] && [ "$LOADER" = grub2 ]; then
+  msg "deleting Lunar's EFI boot entry (the boot entries left):"
+  $GUEST --timeout 60 -- sh -ec 'for b in $(efibootmgr -v | grep -i "efi.lunar.grubx64.efi" | cut -c5-8); do efibootmgr -q -b $b -B; done; efibootmgr' |
+    json_all | sed 's/^/    /' || die "deleting the boot entry through the guest agent failed"
+fi
 be_shutdown
+
+# ---------------------------------------------------------------- fallback
+if [ "$RESULT" -eq 0 ] && [ -n "$UEFI" ] && [ "$LOADER" = grub2 ]; then
+  RESULT=1
+  PHASE="boot through the grub2 fallback without Lunar's EFI boot entry"
+  msg "booting again without Lunar's EFI boot entry: the firmware must find the fallback"
+  echo "=== boot without Lunar's EFI boot entry ===" >> "$LOG"
+  record_console
+  START=$(date +%s)
+  be_start
+  if ! wait_installed 360; then
+    stop_console
+    msg "FAIL: no installed system came up within 6 minutes without Lunar's EFI boot entry; the console showed:"
+    console_tail
+    exit 1
+  fi
+  msg "booted without Lunar's EFI boot entry after $(($(date +%s) - START)) s (VM start to guest agent)"
+  FOUT=$($GUEST --timeout 300 -- bash -c 'echo "state: $(systemctl is-system-running --wait)"
+echo "root: $(findmnt -no SOURCE /)"
+'"$EFI_CHECKS" | json_out) ||
+    die "running the checks through the guest agent failed"
+  stop_console
+  echo "$FOUT" | sed 's/^/  /'
+  PROBLEMS=()
+  FROOT=$(echo "$FOUT" | sed -n 's/^root: //p')
+  FEFI=$(echo "$FOUT" | sed -n 's/^efi boot: //p')
+  case $FROOT in
+    "$DISK_DEV"[0-9]*|"$DISK_DEV"p[0-9]*) ;;
+    *) PROBLEMS+=("root is on \"$FROOT\", not on the installed disk $DISK_DEV") ;;
+  esac
+  [[ ${FEFI,,} != *'\efi\lunar\grubx64.efi'* ]] ||
+    PROBLEMS+=("the firmware still booted Lunar's EFI boot entry, deleting it didn't work: $FEFI")
+  if [ ${#PROBLEMS[@]} -eq 0 ]; then
+    RESULT=0
+    msg "PASS: without Lunar's EFI boot entry the firmware boots the grub2 fallback (BootCurrent: ${FEFI:-none}; systemd: $(echo "$FOUT" | sed -n 's/^state: //p'))"
+  else
+    for p in "${PROBLEMS[@]}"; do msg "FAIL (fallback): $p"; done
+    guest_diag
+  fi
+  be_shutdown
+fi
 
 # ---------------------------------------------------------------- degraded
 if [ -n "$DEGRADE" ] && [ "$RESULT" -eq 0 ]; then
   RESULT=1
-  GONE=/dev/sd$(printf "\\$(printf %o $((97 + DEGRADE)))")
+  GONE="disk $DEGRADE (lunar-test-disk$DEGRADE)"
   msg "degraded boot: removing member disk $DEGRADE ($GONE) and booting again"
   PHASE="degraded boot without $GONE"
   # record the console of this boot into the serial log
