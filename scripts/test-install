@@ -46,10 +46,11 @@
 #   -g          with -u: install grub2 instead of systemd-boot. The
 #               installer must not ask for a disk for it (that is BIOS
 #               only), the firmware must boot Lunar's grub2 entry
-#               (\EFI\lunar\grubx64.efi) and \EFI\BOOT\BOOTX64.EFI must
-#               be a grub2 fallback that reads this /boot. After the
-#               checks the entry is deleted, as firmware that loses it
-#               would, and the system must boot again through the fallback
+#               (\EFI\lunar\grubx64.efi, labelled "Lunar Linux") and
+#               \EFI\BOOT\BOOTX64.EFI must be a grub2 fallback that reads
+#               this /boot. After the checks the entry is deleted, as
+#               firmware that loses it would, and the system must boot
+#               again through the fallback
 #   -n          install to an NVMe disk (QEMU nvme device; with proxmox it
 #               is added through the VM's "args", so STORAGE must give a
 #               file or block device path) instead of a virtio SCSI disk
@@ -734,6 +735,9 @@ if [ -n "$UEFI" ] && [ "$LOADER" = grub2 ]; then
   EFIBOOT=$(echo "$OUT" | sed -n 's/^efi boot: //p')
   [[ ${EFIBOOT,,} == *'\efi\lunar\grubx64.efi'* ]] ||
     PROBLEMS+=("the firmware didn't boot Lunar's grub2 entry (\\EFI\\lunar\\grubx64.efi) but: ${EFIBOOT:-no BootCurrent entry}")
+  # e.g. "Boot0005* Lunar Linux<TAB>HD(...)/\EFI\lunar\grubx64.efi"
+  [[ $EFIBOOT != *'\lunar\grubx64.efi'* ]] || [[ $EFIBOOT == Boot????"* Lunar Linux"[[:space:]]* ]] ||
+    PROBLEMS+=("Lunar's EFI boot entry isn't labelled \"Lunar Linux\": $EFIBOOT")
   EFIFALLBACK=$(echo "$OUT" | sed -n 's/^efi fallback: //p')
   [[ $EFIFALLBACK == *"(reads this /boot)"* ]] ||
     PROBLEMS+=("no grub2 fallback \\EFI\\BOOT\\BOOTX64.EFI that reads this /boot: ${EFIFALLBACK:-none}")

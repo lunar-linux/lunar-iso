@@ -30,6 +30,29 @@ ask_grub2_disc()
   fi
 }
 
+# add_grub2_efi_entry - UEFI: the firmware boot entry "Lunar Linux" for
+# \EFI\lunar\grubx64.efi on the EFI system partition (/boot), first in
+# BootOrder. Read back afterwards, as some firmware doesn't keep it; fails
+# when it isn't there
+add_grub2_efi_entry()
+{
+  local PART DISK PARTNUM
+
+  PART=$(findmnt -no SOURCE $TARGET/boot 2> /dev/null)
+  DISK=$(lsblk -no PKNAME "$PART" 2> /dev/null | head -n 1)
+  PARTNUM=$(cat /sys/class/block/${PART##*/}/partition 2> /dev/null)
+  if [ -z "$DISK" ] || [ -z "$PARTNUM" ]; then
+    echo "grub2: can't tell the disk and partition number of /boot (${PART:-not mounted}), no EFI boot entry" >> $LOG
+    return 1
+  fi
+  efibootmgr -q -c -d /dev/$DISK -p $PARTNUM -L "Lunar Linux" -l '\EFI\lunar\grubx64.efi' >> $LOG 2>&1
+  if ! efibootmgr -v 2> /dev/null | grep -qi 'efi.lunar.grubx64\.efi'; then
+    echo "grub2: the firmware didn't keep the EFI boot entry \"Lunar Linux\"" >> $LOG
+    return 1
+  fi
+  return 0
+}
+
 # install_grub2_fallback - UEFI: grub2 also on the removable media path
 # (\EFI\BOOT\BOOTX64.EFI), which firmware boots from a disk without a
 # working boot entry, so the system still boots when the firmware loses
@@ -37,7 +60,7 @@ ask_grub2_disc()
 # earlier Lunar grub2: one that reads this /boot (grub embeds the UUID of
 # the filesystem it loads grub.cfg and its modules from), which must match
 # the modules grub-install just put there. Otherwise the file belongs to
-# another system and is left alone
+# another system and is left alone. Fails when no fallback was installed
 install_grub2_fallback()
 {
   local NAME FALLBACK UUID
@@ -46,17 +69,19 @@ install_grub2_fallback()
     x86_64)  NAME=bootx64.efi  ;;
     i?86)    NAME=bootia32.efi ;;
     aarch64) NAME=bootaa64.efi ;;
-    *)       return 0          ;;
+    *)       return 1          ;;
   esac
   # FAT ignores case: find the file however it is spelled
   FALLBACK=$(find $TARGET/boot -maxdepth 3 -ipath "$TARGET/boot/efi/boot/$NAME" 2> /dev/null | head -n 1)
   UUID=$(findmnt -no UUID $TARGET/boot 2> /dev/null)
   if [ -n "$FALLBACK" ] && ! { [ -n "$UUID" ] && grep -qaiF "$UUID" "$FALLBACK"; }; then
     echo "grub2: $FALLBACK belongs to another system, not installing the fallback; Lunar boots through its EFI boot entry only" >> $LOG
-    return 0
+    return 1
   fi
-  chroot_run grub-install --efi-directory=/boot --removable --no-nvram >> $LOG 2>&1 ||
+  if ! chroot_run grub-install --efi-directory=/boot --removable --no-nvram >> $LOG 2>&1; then
     echo "grub2: installing the fallback \\EFI\\BOOT\\${NAME^^} failed; Lunar boots through its EFI boot entry only" >> $LOG
+    return 1
+  fi
   return 0
 }
 
@@ -65,6 +90,7 @@ install_grub2()
   local DISC
   local efipart
   local efibootnum
+  local ENTRY FALLBACK
 
   if ! pkg_avail grub2 ; then
     return
@@ -107,12 +133,17 @@ install_grub2()
         efibootmgr -q -b "$efibootnum" -B >> $LOG 2>&1
       done
 
-      # and finally install, hopefully without any further confusion. The
-      # id is the \EFI\ directory and the entry's label; without it
-      # grub-install takes GRUB_DISTRIBUTOR, which a serial console install
-      # leaves out of /etc/default/grub
-      chroot_run grub-install --efi-directory=/boot --bootloader-id=lunar >> $LOG 2>&1 || return 1
-      install_grub2_fallback
+      # and finally install, hopefully without any further confusion: into
+      # \EFI\lunar\, with the boot entry made here (grub-install would
+      # label it with the directory name), and the fallback. Either boots
+      # the system; with neither, nothing would
+      chroot_run grub-install --efi-directory=/boot --bootloader-id=lunar --no-nvram >> $LOG 2>&1 || return 1
+      add_grub2_efi_entry; ENTRY=$?
+      install_grub2_fallback; FALLBACK=$?
+      if [ $ENTRY -ne 0 ] && [ $FALLBACK -ne 0 ]; then
+        echo "grub2: neither an EFI boot entry nor the fallback could be installed: the firmware won't find grub2" >> $LOG
+        return 1
+      fi
       return 0
     else
       msgbox "Grub2 installation failed.  This is an EFI system, but no VFAT boot partition has been detected.  You need to create a VFAT /boot partition large enough for the EFI data, your kernels and the initramfs."

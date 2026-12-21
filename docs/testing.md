@@ -26,7 +26,8 @@ would, over the serial console, and checks the installed system:
 4. Checks through the guest agent: systemd reports `running`, no failed
    units, / is on the installed disk (not the live boot), / has the expected
    filesystem, swap is active, `/bin` is merged into `/usr`; with `-u -g`,
-   the firmware booted Lunar's grub2 entry (`\EFI\lunar\grubx64.efi`) and
+   the firmware booted Lunar's grub2 entry ("Lunar Linux",
+   `\EFI\lunar\grubx64.efi`) and
    `\EFI\BOOT\BOOTX64.EFI` is a grub2 fallback that reads this `/boot`. It
    prints the kernel, command line, mounts and package count. With `-u -g`
    it then deletes that entry and boots again: the firmware must find the
