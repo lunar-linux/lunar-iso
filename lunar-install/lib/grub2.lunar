@@ -53,17 +53,11 @@ add_grub2_efi_entry()
   return 0
 }
 
-# install_grub2_fallback - UEFI: grub2 also on the removable media path
-# (\EFI\BOOT\BOOTX64.EFI), which firmware boots from a disk without a
-# working boot entry, so the system still boots when the firmware loses
-# Lunar's entry or never saves it. Only when that path is free or holds an
-# earlier Lunar grub2: one that reads this /boot (grub embeds the UUID of
-# the filesystem it loads grub.cfg and its modules from), which must match
-# the modules grub-install just put there. Otherwise the file belongs to
-# another system and is left alone. Fails when no fallback was installed
-install_grub2_fallback()
+# grub2_efi_fallback - prints the file on the removable media path
+# (\EFI\BOOT\BOOTX64.EFI) of $TARGET/boot, if there is one
+grub2_efi_fallback()
 {
-  local NAME FALLBACK UUID
+  local NAME
 
   case $(uname -m) in
     x86_64)  NAME=bootx64.efi  ;;
@@ -72,14 +66,25 @@ install_grub2_fallback()
     *)       return 1          ;;
   esac
   # FAT ignores case: find the file however it is spelled
-  FALLBACK=$(find $TARGET/boot -maxdepth 3 -ipath "$TARGET/boot/efi/boot/$NAME" 2> /dev/null | head -n 1)
-  UUID=$(findmnt -no UUID $TARGET/boot 2> /dev/null)
-  if [ -n "$FALLBACK" ] && ! { [ -n "$UUID" ] && grep -qaiF "$UUID" "$FALLBACK"; }; then
-    echo "grub2: $FALLBACK belongs to another system, not installing the fallback; Lunar boots through its EFI boot entry only" >> $LOG
+  find $TARGET/boot -maxdepth 3 -ipath "$TARGET/boot/efi/boot/$NAME" 2> /dev/null | head -n 1
+}
+
+# install_grub2_fallback - UEFI: grub2 also on the removable media path
+# (\EFI\BOOT\BOOTX64.EFI), which firmware boots from a disk without a
+# working boot entry, so the system still boots when the firmware loses
+# Lunar's entry or never saves it. $1 is the file there that belongs to
+# another system (see install_grub2), which is left alone; empty when the
+# path is free or holds an earlier Lunar grub2, which must be replaced to
+# match the modules grub-install just put in /boot/grub. Fails when no
+# fallback was installed
+install_grub2_fallback()
+{
+  if [ -n "$1" ]; then
+    echo "grub2: $1 belongs to another system, not installing the fallback; Lunar boots through its EFI boot entry only" >> $LOG
     return 1
   fi
   if ! chroot_run grub-install --efi-directory=/boot --removable --no-nvram >> $LOG 2>&1; then
-    echo "grub2: installing the fallback \\EFI\\BOOT\\${NAME^^} failed; Lunar boots through its EFI boot entry only" >> $LOG
+    echo "grub2: installing the fallback on the removable media path failed; Lunar boots through its EFI boot entry only" >> $LOG
     return 1
   fi
   return 0
@@ -90,7 +95,7 @@ install_grub2()
   local DISC
   local efipart
   local efibootnum
-  local ENTRY FALLBACK
+  local ENTRY FALLBACK FOREIGN
 
   if ! pkg_avail grub2 ; then
     return
@@ -133,13 +138,24 @@ install_grub2()
         efibootmgr -q -b "$efibootnum" -B >> $LOG 2>&1
       done
 
+      # does the removable media path hold another system's boot loader?
+      # Anything there but a copy of the \EFI\lunar\grubx64.efi about to be
+      # replaced does: an earlier Lunar install put the same image in both
+      # (grub-mkimage output depends only on grub's version, its modules
+      # and where /boot/grub is; with /boot/grub on the ESP it embeds no
+      # UUID, only the partition, so the file can't be told by its content)
+      FOREIGN=$(grub2_efi_fallback)
+      if [ -n "$FOREIGN" ] && cmp -s "$FOREIGN" $TARGET/boot/EFI/lunar/grubx64.efi; then
+        FOREIGN=
+      fi
+
       # and finally install, hopefully without any further confusion: into
       # \EFI\lunar\, with the boot entry made here (grub-install would
       # label it with the directory name), and the fallback. Either boots
       # the system; with neither, nothing would
       chroot_run grub-install --efi-directory=/boot --bootloader-id=lunar --no-nvram >> $LOG 2>&1 || return 1
       add_grub2_efi_entry; ENTRY=$?
-      install_grub2_fallback; FALLBACK=$?
+      install_grub2_fallback "$FOREIGN"; FALLBACK=$?
       if [ $ENTRY -ne 0 ] && [ $FALLBACK -ne 0 ]; then
         echo "grub2: neither an EFI boot entry nor the fallback could be installed: the firmware won't find grub2" >> $LOG
         return 1

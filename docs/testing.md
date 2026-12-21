@@ -28,7 +28,7 @@ would, over the serial console, and checks the installed system:
    filesystem, swap is active, `/bin` is merged into `/usr`; with `-u -g`,
    the firmware booted Lunar's grub2 entry ("Lunar Linux",
    `\EFI\lunar\grubx64.efi`) and
-   `\EFI\BOOT\BOOTX64.EFI` is a grub2 fallback that reads this `/boot`. It
+   `\EFI\BOOT\BOOTX64.EFI` is a copy of it, the grub2 fallback. It
    prints the kernel, command line, mounts and package count. With `-u -g`
    it then deletes that entry and boots again: the firmware must find the
    fallback.

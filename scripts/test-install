@@ -47,8 +47,8 @@
 #               installer must not ask for a disk for it (that is BIOS
 #               only), the firmware must boot Lunar's grub2 entry
 #               (\EFI\lunar\grubx64.efi, labelled "Lunar Linux") and
-#               \EFI\BOOT\BOOTX64.EFI must be a grub2 fallback that reads
-#               this /boot. After the checks the entry is deleted, as
+#               \EFI\BOOT\BOOTX64.EFI must be a copy of it, the grub2
+#               fallback. After the checks the entry is deleted, as
 #               firmware that loses it would, and the system must boot
 #               again through the fallback
 #   -n          install to an NVMe disk (QEMU nvme device; with proxmox it
@@ -666,10 +666,11 @@ stop_console
 PHASE="checks through the guest agent"
 
 # the boot entry the firmware booted (BootCurrent), and the removable media
-# path \EFI\BOOT\BOOTX64.EFI, marked when it reads this /boot (it embeds
-# that filesystem's UUID): the grub2 fallback
+# path \EFI\BOOT\BOOTX64.EFI, marked when it is a copy of Lunar's
+# \EFI\lunar\grubx64.efi: the grub2 fallback (grub-install builds the same
+# image for both; it embeds no UUID when /boot/grub is on the ESP)
 EFI_CHECKS='[ ! -d /sys/firmware/efi ] || echo "efi boot: $(c=$(efibootmgr 2> /dev/null | sed -n "s/^BootCurrent: //p"); efibootmgr -v 2> /dev/null | grep "^Boot${c:-none}" | cut -c1-200)"
-[ ! -d /sys/firmware/efi ] || echo "efi fallback: $(f=$(find /boot -maxdepth 3 -ipath /boot/efi/boot/bootx64.efi | head -n 1); [ -z "$f" ] || { echo "$f"; grep -qaiF "$(findmnt -no UUID /boot)" "$f" && echo "(reads this /boot)"; } | xargs)"'
+[ ! -d /sys/firmware/efi ] || echo "efi fallback: $(f=$(find /boot -maxdepth 3 -ipath /boot/efi/boot/bootx64.efi | head -n 1); [ -z "$f" ] || { echo "$f"; cmp -s "$f" /boot/EFI/lunar/grubx64.efi && echo "(a copy of Lunar grubx64.efi)"; } | xargs)"'
 CHECKS='echo "state: $(systemctl is-system-running --wait)"
 echo "kernel: $(uname -rm)"
 echo "cmdline: $(cat /proc/cmdline)"
@@ -739,8 +740,8 @@ if [ -n "$UEFI" ] && [ "$LOADER" = grub2 ]; then
   [[ $EFIBOOT != *'\lunar\grubx64.efi'* ]] || [[ $EFIBOOT == Boot????"* Lunar Linux"[[:space:]]* ]] ||
     PROBLEMS+=("Lunar's EFI boot entry isn't labelled \"Lunar Linux\": $EFIBOOT")
   EFIFALLBACK=$(echo "$OUT" | sed -n 's/^efi fallback: //p')
-  [[ $EFIFALLBACK == *"(reads this /boot)"* ]] ||
-    PROBLEMS+=("no grub2 fallback \\EFI\\BOOT\\BOOTX64.EFI that reads this /boot: ${EFIFALLBACK:-none}")
+  [[ $EFIFALLBACK == *"(a copy of Lunar grubx64.efi)"* ]] ||
+    PROBLEMS+=("\\EFI\\BOOT\\BOOTX64.EFI isn't a copy of Lunar's grub2 (\\EFI\\lunar\\grubx64.efi): ${EFIFALLBACK:-none}")
 fi
 # express partitioning makes a swap partition, the other ways a swap file
 [ -n "$SWAP" ] || PROBLEMS+=("no active swap")
