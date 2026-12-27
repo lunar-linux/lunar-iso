@@ -13,11 +13,14 @@ $(ISO_STAMPS)/.stage1-spool: download
 stage1-spool: $(ISO_STAMPS)/.stage1-spool
 
 
-# generate the required cache files
+# generate the required cache files. The kernel config replaces the template's
+# stub: modules that check kernel options (systemd) read it when the build
+# host isn't running a Lunar kernel
 $(ISO_STAMPS)/.stage1-moonbase: bootstrap install-moonbase
 	@echo stage1-moonbase
 	@cp $(ISO_TARGET)/var/state/lunar/packages $(ISO_TARGET)/var/state/lunar/packages.backup
 	@$(ISO_SOURCE)/scripts/bootstrap-finalize-root
+	@cp $(ISO_SOURCE)/kernels/conf/generic.$(ISO_ARCH) $(ISO_TARGET)/etc/lunar/local/.config.current
 	@$(ISO_SOURCE)/scripts/chroot-build lsh create_module_index
 	@$(ISO_SOURCE)/scripts/chroot-build lsh create_depends_cache
 	@$(ISO_SOURCE)/scripts/chroot-build lsh update_plugins
