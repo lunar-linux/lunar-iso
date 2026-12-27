@@ -83,7 +83,10 @@ goodbye()
     kill `jobs -p` &> /dev/null
     touch /run/initramfs/.need_shutdown
     touch /lib/modules/$(uname -r)/initrd
-    mount --bind /run/initramfs/live/isolinux/initrd /lib/modules/$(uname -r)/initrd
+    # the ISO has the initrd in isolinux/, or in boot/ on aarch64
+    INITRD=/run/initramfs/live/isolinux/initrd
+    [ -f $INITRD ] || INITRD=/run/initramfs/live/boot/initrd
+    mount --bind $INITRD /lib/modules/$(uname -r)/initrd
     /usr/lib/dracut/dracut-initramfs-restore
     shutdown -r now
     exit 0
