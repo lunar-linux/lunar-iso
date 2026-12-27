@@ -7,7 +7,9 @@
 
 iso: $(ISO_SOURCE)/lunar-$(ISO_VERSION).iso
 
-# Blank for i686 builds for now
+# Boot options for xorriso, set per architecture below: BIOS (isolinux) on
+# x86_64 and i686, UEFI (systemd-boot) on x86_64 and aarch64
+XORRISO_BIOS_OPTS :=
 XORRISO_EFI_OPTS :=
 
 # Host system iso tools
@@ -68,21 +70,37 @@ $(SQUASHFS): $(LIVE_DONE) $(OVERLAY_DONE) $(ISO_SOURCE)/scripts/make-squashfs | 
 	@$(ISO_SOURCE)/scripts/make-squashfs $@ $(ISO_LIVE) $(ISO_OVERLAY)
 
 # The ISO 9660 tree. The boot loader files come from the build root, the
-# kernel and initrd from the live root.
+# kernel and initrd from the live root. aarch64 has no BIOS, so no isolinux:
+# its kernel and initrd are in boot/
+ifeq ($(ISO_ARCH),aarch64)
+ISO_BOOT_DIR = boot
+else
+ISO_BOOT_DIR = isolinux
+endif
+export ISO_BOOT_DIR
+
+CD_FILES = $(addprefix $(ISO_CD)/$(ISO_BOOT_DIR)/, linux initrd) $(ISO_CD)/README $(SQUASHFS)
+
+$(ISO_CD)/$(ISO_BOOT_DIR)/linux: $(LIVE_DONE)
+	@install -Dm644 $(ISO_LIVE)/boot/linux $@
+
+$(ISO_CD)/$(ISO_BOOT_DIR)/initrd: $(ISO_LIVE)/boot/initrd
+	@install -Dm644 $< $@
+
+ifneq ($(ISO_ARCH),aarch64)
 SYSLINUX_FILES = isolinux.bin isohdpfx.bin ldlinux.c32 libcom32.c32 libutil.c32
 ISOLINUX_FILES = README f1.txt f2.txt f3.txt generate-iso.sh isolinux.cfg
 
-CD_FILES = $(addprefix $(ISO_CD)/isolinux/, $(SYSLINUX_FILES) $(ISOLINUX_FILES) linux initrd) \
-	$(ISO_CD)/README $(SQUASHFS)
+CD_FILES += $(addprefix $(ISO_CD)/isolinux/, $(SYSLINUX_FILES) $(ISOLINUX_FILES))
+
+XORRISO_BIOS_OPTS := -eltorito-boot isolinux/isolinux.bin \
+	-eltorito-catalog isolinux/boot.cat \
+	-no-emul-boot -boot-load-size 4 -boot-info-table \
+	-isohybrid-mbr $(ISO_CD)/isolinux/isohdpfx.bin \
+	--mbr-force-bootable
 
 $(addprefix $(ISO_CD)/isolinux/, $(SYSLINUX_FILES)): $(ISO_CD)/isolinux/%: $(ISO_STAMPS)/.stage2
 	@install -Dm644 $(ISO_TARGET)/usr/share/syslinux/$* $@
-
-$(ISO_CD)/isolinux/linux: $(LIVE_DONE)
-	@install -Dm644 $(ISO_LIVE)/boot/linux $@
-
-$(ISO_CD)/isolinux/initrd: $(ISO_LIVE)/boot/initrd
-	@install -Dm644 $< $@
 
 $(ISO_CD)/isolinux/%: $(ISO_SOURCE)/isolinux/% $(ISO_SOURCE)/conf/config
 	@mkdir -p $(dir $@)
@@ -91,33 +109,41 @@ $(ISO_CD)/isolinux/%: $(ISO_SOURCE)/isolinux/% $(ISO_SOURCE)/conf/config
 $(ISO_CD)/isolinux/%: $(ISO_SOURCE)/isolinux/%.$(ISO_ARCH) $(ISO_SOURCE)/conf/config
 	@mkdir -p $(dir $@)
 	@$(SUBST) $< > $@
+endif
 
 $(ISO_CD)/README: $(ISO_SOURCE)/template/README $(ISO_SOURCE)/conf/config
 	@mkdir -p $(dir $@)
 	@$(SUBST) $< > $@
 
-# EFI for USB and CD (x86_64 only: a 32-bit kernel can't be booted by
-# 64-bit UEFI firmware)
+# EFI for USB and CD (not i686: a 32-bit kernel can't be booted by 64-bit
+# UEFI firmware). EFI_ARCH is UEFI's name for the architecture. On x86_64 UEFI
+# is the second El Torito entry after BIOS, on aarch64 the only one
+ifneq ($(filter $(ISO_ARCH),x86_64 aarch64),)
 ifeq ($(ISO_ARCH),x86_64)
-SYSTEMD_BOOT = $(ISO_TARGET)/usr/lib/systemd/boot/efi/systemd-bootx64.efi
+EFI_ARCH = x64
+XORRISO_EFI_OPTS = -append_partition 2 0xef $(EFIBOOT_IMG) -eltorito-alt-boot -e --interval:appended_partition_2:all:: -no-emul-boot -isohybrid-gpt-basdat
+else
+EFI_ARCH = AA64
+XORRISO_EFI_OPTS = -append_partition 2 0xef $(EFIBOOT_IMG) -appended_part_as_gpt -e --interval:appended_partition_2:all:: -no-emul-boot
+endif
+export EFI_ARCH
+SYSTEMD_BOOT = $(ISO_TARGET)/usr/lib/systemd/boot/efi/systemd-boot$(shell echo $(EFI_ARCH) | tr A-Z a-z).efi
 EFIBOOT_IMG = $(ISO_SOURCE)/efiboot.img
 
-CD_FILES += $(ISO_CD)/EFI/BOOT/BOOTx64.EFI $(ISO_CD)/loader/loader.conf \
-	$(ISO_CD)/loader/entries/lunariso-x86_64.conf $(EFIBOOT_IMG)
+CD_FILES += $(ISO_CD)/EFI/BOOT/BOOT$(EFI_ARCH).EFI $(ISO_CD)/loader/loader.conf \
+	$(ISO_CD)/loader/entries/lunariso-$(ISO_ARCH).conf $(EFIBOOT_IMG)
 
-XORRISO_EFI_OPTS := -append_partition 2 0xef $(EFIBOOT_IMG) -eltorito-alt-boot -e --interval:appended_partition_2:all:: -no-emul-boot -isohybrid-gpt-basdat
-
-$(ISO_CD)/EFI/BOOT/BOOTx64.EFI: $(ISO_STAMPS)/.stage2
+$(ISO_CD)/EFI/BOOT/BOOT$(EFI_ARCH).EFI: $(ISO_STAMPS)/.stage2
 	@install -Dm644 $(SYSTEMD_BOOT) $@
 
 $(ISO_CD)/loader/loader.conf: $(ISO_SOURCE)/efiboot/loader/loader.conf
 	@install -Dm644 $< $@
 
-$(ISO_CD)/loader/entries/lunariso-x86_64.conf: $(ISO_SOURCE)/efiboot/loader/entries/lunariso-x86_64-cd.conf $(ISO_SOURCE)/conf/config
+$(ISO_CD)/loader/entries/lunariso-$(ISO_ARCH).conf: $(ISO_SOURCE)/efiboot/loader/entries/lunariso-$(ISO_ARCH)-cd.conf $(ISO_SOURCE)/conf/config
 	@mkdir -p $(dir $@)
 	@$(SUBST) $< > $@
 
-$(EFIBOOT_IMG): $(ISO_CD)/isolinux/linux $(ISO_CD)/isolinux/initrd $(ISO_STAMPS)/.stage2 \
+$(EFIBOOT_IMG): $(ISO_CD)/$(ISO_BOOT_DIR)/linux $(ISO_CD)/$(ISO_BOOT_DIR)/initrd $(ISO_STAMPS)/.stage2 \
 		$(shell find $(ISO_SOURCE)/efiboot -type f) $(ISO_SOURCE)/scripts/create-efi-image $(ISO_SOURCE)/conf/config | iso-tools
 	@echo "Creating EFI boot image"
 	@$(ISO_SOURCE)/scripts/create-efi-image
@@ -136,11 +162,7 @@ $(ISO_SOURCE)/lunar-$(ISO_VERSION).iso: $(CD_FILES) | iso-tools
 	-rational-rock \
 	-o $@.tmp -l \
 	-partition_offset 16 \
-	-eltorito-boot isolinux/isolinux.bin \
-	-eltorito-catalog isolinux/boot.cat \
-	-no-emul-boot -boot-load-size 4 -boot-info-table \
-	-isohybrid-mbr $(ISO_CD)/isolinux/isohdpfx.bin \
-	--mbr-force-bootable \
+	$(XORRISO_BIOS_OPTS) \
 	$(XORRISO_EFI_OPTS) \
 	-publisher "Lunar Linux - http://www.lunar-linux.org/" \
 	-volid 'LUNAR_$(ISO_MAJOR)' \

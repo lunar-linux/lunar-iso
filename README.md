@@ -124,7 +124,7 @@ is only rebuilt when its config, its patches or the linux module change.
 | `lunar-install/` | the installer                                                         |
 | `kernels/conf/`  | kernel configs, one per arch                                          |
 | `isolinux/`      | BIOS boot loader files, `*.$(ISO_ARCH)` variants                      |
-| `efiboot/`       | systemd-boot entries for UEFI (x86_64)                                |
+| `efiboot/`       | systemd-boot entries for UEFI (x86_64, aarch64)                       |
 | `mkfiles/`       | the make rules, one file for each step                                |
 | `scripts/`       | build helpers and test scripts                                        |
 | `docs/`          | design notes and guides                                               |

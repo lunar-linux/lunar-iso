@@ -1,0 +1,2 @@
+# syslinux boots x86 BIOS systems only
+EXCLUDE_MODULES+=syslinux

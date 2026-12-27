@@ -11,10 +11,12 @@ if [ ! -d "$(dirname $BOOTIMGFILE)" ]; then
   exit 1
 fi
 
-# the kernel and initrd of the ISO, systemd-boot from the build root
-efiboot_files=("$ISO_CD/isolinux/linux"
-	       "$ISO_CD/isolinux/initrd"
-	       "$ISO_TARGET/usr/lib/systemd/boot/efi/systemd-bootx64.efi"
+# the kernel and initrd of the ISO, systemd-boot from the build root. EFI_ARCH
+# (x64, AA64) and ISO_BOOT_DIR come from mkfiles/iso.mk
+SYSTEMD_BOOT="$ISO_TARGET/usr/lib/systemd/boot/efi/systemd-boot${EFI_ARCH,,}.efi"
+efiboot_files=("$ISO_CD/$ISO_BOOT_DIR/linux"
+	       "$ISO_CD/$ISO_BOOT_DIR/initrd"
+	       "$SYSTEMD_BOOT"
 	       "$ISO_SOURCE/efiboot/loader")
 
 bootimgsize="$(du -bcs -- "${efiboot_files[@]}" 2> /dev/null | awk 'END { print $1 }')"
@@ -24,12 +26,12 @@ rm -f $BOOTIMGFILE
 truncate -s $bootimgsize $BOOTIMGFILE
 mkfs.fat -n LUNAR_EFI $BOOTIMGFILE > /dev/null
 mmd -i $BOOTIMGFILE ::/EFI ::/EFI/BOOT ::/lunar ::/lunar/boot ::/loader ::/loader/entries
-mcopy -i $BOOTIMGFILE "$ISO_CD"/isolinux/{linux,initrd} ::/lunar/boot/
-mcopy -i $BOOTIMGFILE $ISO_TARGET/usr/lib/systemd/boot/efi/systemd-bootx64.efi ::/EFI/BOOT/BOOTx64.EFI
+mcopy -i $BOOTIMGFILE "$ISO_CD/$ISO_BOOT_DIR"/{linux,initrd} ::/lunar/boot/
+mcopy -i $BOOTIMGFILE "$SYSTEMD_BOOT" ::/EFI/BOOT/BOOT$EFI_ARCH.EFI
 mcopy -i $BOOTIMGFILE $ISO_SOURCE/efiboot/loader/loader.conf ::/loader/loader.conf
 sed -e "s:%VERSION%:${ISO_VERSION}:g" \
     -e "s:%CODENAME%:${ISO_CODENAME}:g" \
     -e "s:%DATE%:${ISO_DATE}:g" \
     -e "s:%LABEL%:LUNAR_${ISO_MAJOR}:g" \
-    $ISO_SOURCE/efiboot/loader/entries/lunariso-x86_64-usb.conf |
-  mcopy -i $BOOTIMGFILE - ::/loader/entries/lunariso-x86_64.conf
+    $ISO_SOURCE/efiboot/loader/entries/lunariso-$ISO_ARCH-usb.conf |
+  mcopy -i $BOOTIMGFILE - ::/loader/entries/lunariso-$ISO_ARCH.conf

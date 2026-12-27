@@ -5,7 +5,7 @@
 
 # copy this file to 'config' and edit your settings as needed
 
-# Which arch are we compiling for? Hint: i686 or x86_64
+# Which arch are we compiling for? Hint: i686, x86_64 or aarch64
 
 ISO_ARCH = x86_64
 
@@ -64,7 +64,7 @@ ISO_LUNAR_MODULE = lunar
 # set this to number of makes for parallel builds or leave empty
 # ISO_MAKES = 2
 
-# set this to the base optimization (e.g. i386, i586, i686, x86-64)
+# set this to the base optimization (e.g. i386, i586, i686, x86-64, armv8-a)
 ISO_GCCARCH = x86-64
 
 # use merged /usr layout (/bin -> usr/bin, /lib -> usr/lib), with sbin merged
