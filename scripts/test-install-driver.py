@@ -11,12 +11,15 @@
 #                            qemu host: run CMD through the guest agent and
 #                            print JSON like "qm guest exec" does
 #   hmp SOCKET COMMAND       qemu host: a monitor command (system_powerdown)
+#   evidence SOCKET PREFIX   qemu host: what a failed VM shows and does, from
+#                            its monitor: the VGA screen in PREFIX.png and
+#                            the CPU registers in PREFIX.cpu.txt
 #
 # The settings of an install come from the environment: PASSWORD, LOADER,
 # UEFI, TRANSFER_MIN, RAID, RAID_LEVEL, ROOTFS, RAID_PREP, BREAKBOOT,
 # RAID_FIX.
 
-import base64, json, os, re, select, socket, sys, time
+import base64, json, os, re, select, socket, struct, sys, time, zlib
 
 env = os.environ
 START = time.time()         # for the timestamps in the output
@@ -448,6 +451,93 @@ def hmp(argv):
     return 0
 
 
+class Monitor:
+    """The human monitor, for commands whose whole answer matters."""
+    PROMPT = b'(qemu) '
+
+    def __init__(self, path):
+        self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.s.settimeout(10)
+        self.s.connect(path)
+        self._answer()                  # the banner
+
+    def _answer(self):
+        buf = b''
+        while not buf.endswith(self.PROMPT):
+            data = self.s.recv(65536)
+            if not data:
+                raise OSError('monitor connection closed')
+            buf += data
+        return buf[:-len(self.PROMPT)]
+
+    def run(self, command):
+        self.s.sendall(command.encode() + b'\n')
+        # the first line is the echo of the command
+        return self._answer().decode('utf-8', 'replace').partition('\n')[2].replace('\r', '').strip()
+
+
+def ppm_to_png(ppm):
+    """The PNG of a binary PPM (P6, 8 bits), what screendump writes: a qemu
+    built without libpng has no other format."""
+    m = re.match(rb'P6\s+(\d+)\s+(\d+)\s+255\s', ppm)
+    if not m:
+        raise ValueError('not a PPM image')
+    width, height = int(m.group(1)), int(m.group(2))
+    pixels, row = ppm[m.end():], width * 3
+    if len(pixels) < row * height:
+        raise ValueError('the PPM image is cut off')
+    raw = b''.join(b'\0' + pixels[y * row:(y + 1) * row] for y in range(height))
+
+    def chunk(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(raw, 9)) + chunk(b'IEND', b''))
+
+
+def evidence(sock_path, prefix):
+    """evidence SOCKET PREFIX: PREFIX.png and PREFIX.cpu.txt. One that can't
+    be had doesn't stop the other."""
+    prefix = os.path.abspath(prefix)    # qemu runs in another directory
+    ppm = prefix + '.ppm'
+    rc = 0
+    try:
+        mon = Monitor(sock_path)
+    except OSError as e:
+        print("driver: no answer from the VM's monitor: %s" % e, flush=True)
+        return 1
+    try:
+        said = mon.run('screendump ' + ppm)
+        if not os.path.exists(ppm):
+            raise OSError(said or 'screendump wrote nothing')
+        with open(ppm, 'rb') as f:
+            png = ppm_to_png(f.read())
+        with open(prefix + '.png', 'wb') as f:
+            f.write(png)
+        print("driver: the VM's screen is in %s.png" % prefix, flush=True)
+    except (OSError, ValueError) as e:
+        print("driver: no screenshot: %s" % e, flush=True)
+        rc = 1
+    finally:
+        if os.path.exists(ppm):
+            os.unlink(ppm)
+    try:
+        # several samples: the same RIP in all of them is a halted or stuck
+        # CPU, a changing one runs
+        with open(prefix + '.cpu.txt', 'w') as f:
+            f.write('== info status\n%s\n' % mon.run('info status'))
+            for n in range(1, 4):
+                f.write('\n== info registers -a, sample %d of 3, one second apart\n%s\n'
+                        % (n, mon.run('info registers -a')))
+                f.flush()
+                if n < 3:
+                    time.sleep(1)
+        print("driver: the VM's CPU registers are in %s.cpu.txt" % prefix, flush=True)
+    except OSError as e:
+        print("driver: no CPU registers: %s" % e, flush=True)
+        rc = 1
+    return rc
+
+
 if __name__ == '__main__':
     cmd, args = (sys.argv[1], sys.argv[2:]) if len(sys.argv) > 1 else ('', [])
     if cmd == 'drive' and len(args) == 3:
@@ -456,6 +546,9 @@ if __name__ == '__main__':
         sys.exit(qga(args))
     elif cmd == 'hmp' and len(args) >= 2:
         sys.exit(hmp(args))
+    elif cmd == 'evidence' and len(args) == 2:
+        sys.exit(evidence(*args))
     else:
         sys.exit("usage: test-install-driver.py drive SOCKET LOG PHASE | "
-                 "qga SOCKET ping | qga SOCKET [--timeout N] -- CMD... | hmp SOCKET COMMAND")
+                 "qga SOCKET ping | qga SOCKET [--timeout N] -- CMD... | hmp SOCKET COMMAND | "
+                 "evidence SOCKET PREFIX")

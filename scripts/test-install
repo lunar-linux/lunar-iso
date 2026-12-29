@@ -107,7 +107,10 @@
 # When the test fails, whatever phase it is in, the output ends with what
 # the guest's own journal says (through the guest agent of the system that
 # runs: the live ISO while installing, the installed system after): the
-# failed units, the errors of this boot and the end of the journal.
+# failed units, the errors of this boot and the end of the journal. With
+# qemu, the VM's VGA screen and its CPU registers at that moment are saved
+# next to the serial log (FILE without .log, plus .png and .cpu.txt): all
+# there is of a system that hangs before it writes to the serial console.
 #
 # Exit status: 0 when the installed system boots from the disk (root on
 # /dev/sda, or /dev/nvme0n1 with -n; no live boot options) and systemd
@@ -493,6 +496,7 @@ WATCHDOG=$!
 
 be_create
 LOG=${LOG:-$PWD/test-install-$VMID.log}
+rm -f "${LOG%.log}.png" "${LOG%.log}.cpu.txt"
 msg "created VM $VMID on $HOST ($( [ -n "$UEFI" ] && echo UEFI || echo BIOS ), $LOADER, $MEM MB, $CORES cores, $( [ -n "$RAID" ] && echo "RAID$LEVEL over $RAID x ")$DISK_GB GB $( [ -n "$NVME" ] && echo NVMe || echo SCSI) disk${ROOTFS:+, / on $ROOTFS}) from $ISO_NAME"
 
 # json_out: the command output from GUEST's JSON
@@ -503,8 +507,10 @@ json_all() { python3 -c 'import json, sys; d = json.load(sys.stdin); print(d.get
 # guest_diag: on a failure, what the guest's own journal says, into this
 # output: on CI the VM is gone afterwards, and the serial console shows
 # little of it. Through the guest agent of whatever system runs (the live
-# ISO during the installation, the installed system after it). Once per
-# test, each step bounded; nothing when no agent answers
+# ISO during the installation, the installed system after it). With qemu,
+# first the screen and the CPU registers, from the VM's monitor, which
+# needs nothing from the guest. Once per test, each step bounded; no
+# journal when no agent answers
 GUEST_DIAG='echo "cmdline: $(cat /proc/cmdline)"
 echo "state: $(systemctl is-system-running)"
 echo "failed units: $(systemctl --failed --no-legend --plain | cut -d" " -f1 | xargs)"
@@ -516,8 +522,10 @@ DIAG_DONE=''
 guest_diag() {
   [ -z "$DIAG_DONE" ] && be_exists && be_running || return 0
   DIAG_DONE=1
+  # first, while the screen still shows what the test failed on
+  [ "$HOST" != qemu ] || timeout 60 python3 "$DRIVER" evidence "$WORK/monitor.sock" "${LOG%.log}"
   if ! timeout 30 $AGENT_PING > /dev/null 2>&1; then
-    msg "diagnostics: no guest agent answers (the system is down or not up yet); the serial log is all there is"
+    msg "diagnostics: no guest agent answers (the system is down or not up yet): no journal"
     return 0
   fi
   msg "diagnostics, from the guest's journal (through the guest agent):"

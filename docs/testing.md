@@ -40,6 +40,12 @@ fails. The serial console goes to a log file (`-o`); every wait reports once
 a minute what it waits for and the end of the console, and `-T` (default 45
 minutes) fails a test that hangs, naming the phase it was in.
 
+A failed test on qemu also saves the VM's VGA screen and three samples of
+its CPU registers next to the serial log (`NAME.png` and `NAME.cpu.txt` for
+`-o NAME.log`), before it stops the VM. They are all there is of a system
+that hangs before it writes to the serial console. `test-cloudimage` does
+the same, and saves the serial console too, when `EVIDENCE_DIR` is set.
+
 Two hosts:
 
 - **qemu** (default): QEMU/KVM on the machine itself, no root and no
