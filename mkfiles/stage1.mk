@@ -73,6 +73,7 @@ $(ISO_SOURCE)/cache/.stage1: stage1-build
 	    echo "$$mod:$$date:$$state:$$ver:$$size"; \
 	  fi; \
 	done < $(ISO_TARGET)/var/state/lunar/packages > $(ISO_SOURCE)/cache/packages
+	@[ -s $(ISO_SOURCE)/cache/packages ] || { echo "ERROR: no package cache in cache/ is named *-$(ISO_BUILD).tar.xz (ISO_BUILD in conf/config)" >&2; exit 1; }
 	@touch $@
 else
 # STAGE1_CACHE=DIR: no bootstrap and no stage1; stage2 starts from DIR, a
