@@ -210,9 +210,10 @@ do.
 - `ISO/cd` gets `isolinux/` (syslinux files from `BUILD/usr/share/syslinux`:
   syslinux isn't a live module,
   `linux`, `initrd`, the templated `isolinux/*` files), `README`, and on x86_64
-  `EFI/` and `loader/`.
+  `EFI/` and `loader/`. On aarch64 (UEFI only) there is no `isolinux/`:
+  `linux` and `initrd` are in `boot/`, next to `EFI/` and `loader/`.
 - `scripts/create-efi-image` reads the kernel and the initrd from
-  `ISO/cd/isolinux`, and `systemd-boot` from `BUILD`.
+  `ISO/cd/isolinux` (`ISO/cd/boot` on aarch64), and `systemd-boot` from `BUILD`.
 - `xorriso` builds from `ISO/cd`, so the `-m` exclude list goes away.
 
 ### 3.7 Cloud image
