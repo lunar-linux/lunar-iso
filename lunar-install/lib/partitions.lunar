@@ -131,30 +131,73 @@ partition_clear_selection()
 }
 
 
-# After storage_close_disk, which leaves everything closed: activate the groups
-# that are still there, without incomplete and exported ones. LUKS stays
-# locked, so records of what was on it go: its name can be that of another
-# device later, and step T would format that one.
+# What DEV is, whatever its name: a volume or LUKS device can get the name of
+# one on another disk. The device-mapper UUID contains LVM's UUIDs of group and
+# volume, or that of the LUKS header. md has a UUID as well; a partition only
+# its number, which closing doesn't change.
+partition_identity()
+{ # DEV
+  local NUMBER UUID
+  NUMBER=$(stat -Lc %Hr:%Lr "$1" 2> /dev/null) || return 1
+  UUID=$(cat "/sys/dev/block/$NUMBER/"{dm,md}/uuid 2> /dev/null)
+  echo "${UUID:-$NUMBER}"
+}
+
+
+# Sets ACTIVE and IDENTITIES of the caller, for partition_restore: the UUIDs of
+# the active volumes, and what each record of PARTITIONS is.
+partition_remember()
+{
+  local RECORD
+  ACTIVE=$(lvs --noheadings -o lv_uuid -S lv_active=active 2>> "$LOG" | tr -d ' ')
+  IDENTITIES=()
+  for RECORD in "${PARTITIONS[@]}"; do
+    IDENTITIES+=( "$(partition_identity "${RECORD%%:*}")" )
+  done
+}
+
+
+# After storage_close_disk, which leaves everything closed: activate the volumes
+# in ACTIVE that are still there, without those of incomplete groups. No others:
+# one of a group with the same name could take the name of a volume that is
+# locked now. LUKS stays locked, so records of what was on it go, also when
+# their path is another device now: step T would format that one. Without
+# IDENTITIES the records are new.
 partition_restore()
 {
-  local RECORD UUID NAME SIZE FREE MISSING EXPORTED KEPT=() GONE=()
+  local UUID SELECT='' N DEV KEPT=() GONE=() HAD_SWAP=$SWAP_ENABLED
   udevadm settle > /dev/null 2>&1
-  for RECORD in $(lvm_groups); do
-    IFS=: read -r UUID NAME SIZE FREE MISSING EXPORTED <<< "$RECORD"
-    if [ -n "$UUID" ] && [ "$MISSING" == "0" ] && [ -z "$EXPORTED" ]; then
-      vgchange -ay -S "vg_uuid=$UUID" < /dev/null >> "$LOG" 2>&1
-    fi
+  for UUID in $ACTIVE; do
+    SELECT+="${SELECT:+ || }lv_uuid=$UUID"
   done
-  for RECORD in "${PARTITIONS[@]}"; do
-    if [ -e "${RECORD%%:*}" ]; then
-      KEPT+=( "$RECORD" )
+  if [ -n "$SELECT" ]; then
+    # -K: also those that are only activated on request, as snapshots can be
+    lvchange -y -K -ay -S "vg_missing_pv_count=0 && ($SELECT)" < /dev/null >> "$LOG" 2>&1
+  fi
+  for (( N=0 ; N<${#PARTITIONS[@]} ; N++ )); do
+    DEV=${PARTITIONS[$N]%%:*}
+    if [ -e "$DEV" ] && { [ ${#IDENTITIES[@]} == 0 ] ||
+        [ "$(partition_identity "$DEV")" == "${IDENTITIES[$N]}" ]; }; then
+      KEPT+=( "${PARTITIONS[$N]}" )
     else
-      GONE+=( "${RECORD%%:*}" )
+      GONE+=( "$DEV" )
     fi
   done
   if [ ${#GONE[@]} != 0 ]; then
     PARTITIONS=( "${KEPT[@]}" )
-    partition_update_targets
+    if [ ${#KEPT[@]} == 0 ]; then
+      partition_clear_selection
+    else
+      partition_update_targets
+      # not unnoticed: back to the step that asks for swap, or for / first
+      if [ -n "$HAD_SWAP" ] && [ -z "$SWAP_ENABLED" ] && [ -z "$SWAPFILE" ]; then
+        unset SWAPSIZE
+        S_OK=
+        N=5
+        [ -n "$ROOT" ] || N=4
+        (( STEP <= N )) || STEP=$N
+      fi
+    fi
   fi
   # not init: the content can change without a change in /proc/partitions
   block_devices rescan
@@ -164,16 +207,34 @@ partition_restore()
 }
 
 
-# show why when it fails
+partition_open_luks()
+{
+  $_lsblk NAME,TYPE | grep ' crypt$' | sort -u
+}
+
+
+# Show why when it fails. Sets ACTIVE and IDENTITIES of the caller.
 partition_close_disk()
 { # DISK
-  local OUTPUT STATUS
+  local OUTPUT STATUS OPEN NOTE=''
+  partition_remember
+  OPEN=$(partition_open_luks)
   OUTPUT=$(storage_close_disk "$1" 2>&1)
   STATUS=$?
   luks_log "$OUTPUT"
   if [ $STATUS != 0 ]; then
-    luks_failed "Closing what is on $1" "$OUTPUT"
     # some of it can be closed
+    if [ "$(partition_open_luks)" != "$OPEN" ]; then
+      NOTE="
+
+Some encrypted devices may be locked now (step Y)."
+    fi
+    # as luks_failed, which has no place for the note
+    $DIALOG --cr-wrap --msgbox "Closing what is on $1 failed:
+
+$(tail -n 8 <<< "$OUTPUT")
+
+The full output is in $LOG.$NOTE" 0 0
     partition_restore
   fi
   return $STATUS
@@ -182,7 +243,7 @@ partition_close_disk()
 
 partition_discs()
 {
-  local DISC PROG QUESTION OUTPUT STATUS
+  local DISC PROG QUESTION OUTPUT STATUS ACTIVE='' IDENTITIES=()
   EXPRESS="Create basic partition table and select target filesystems automatically"
   CFDISK="Curses based disk partition table manipulator"
   FDISK="Partition table manipulator"
@@ -218,6 +279,10 @@ partition_discs()
     STATUS=$?
     # A Cancel changes nothing, but the disk may have been closed above. When
     # the selection is empty it can also have failed, with its own message.
+    if [ $STATUS == 0 ]; then
+      # the records are new
+      IDENTITIES=()
+    fi
     if [ $STATUS == 0 ] || [ -n "$QUESTION" ] || [ ${#PARTITIONS[@]} == 0 ]; then
       partition_restore
     fi

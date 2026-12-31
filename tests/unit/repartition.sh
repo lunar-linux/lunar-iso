@@ -29,6 +29,26 @@ eq()
   fi
 }
 
+# --------------------------------------------------------------- identity
+identity()
+{ # UUID that sysfs has, or nothing
+  (
+    UUID_IS=$1
+    stat() { [ "$3" == /dev/x ] && echo 253:4; }
+    cat()
+    {
+      local IFS=' '
+      [ "$*" == "/sys/dev/block/253:4/dm/uuid /sys/dev/block/253:4/md/uuid" ] || echo "cat $*"
+      printf %s "$UUID_IS"
+      return 1
+    }
+    partition_identity /dev/x
+  )
+}
+eq "identity with a UUID" LVM-u1 "$(identity LVM-u1)"
+eq "identity of a partition" 253:4 "$(identity '')"
+eq "identity of nothing" "" "$(partition_identity "$T/none")"
+
 # ---------------------------------------------------------------- the model
 # users: "DEV NAME TYPE" lines, what storage_users prints for DEV
 # vg:    "UUID:NAME:SIZE:FREE:MISSING:EXPORTED" lines
@@ -36,11 +56,14 @@ eq()
 # lv:    "UUID NAME ACTIVE PATH" lines
 # close: what storage_close_disk prints; it fails when there is something
 # gone:  devices that disappear when the disk is closed
+# open:  the opened LUKS devices
+# back:  "UUID FILE" lines: FILE is that volume when lvchange activates it
+# The identity of a device is the content of its file.
 reset()
 {
   local f
-  for f in users vg pv lv close gone refuse calls shown answers log; do : > "$T/$f"; done
-  for f in sda1 sda2 sda3 sdb1 crypt0 root; do : > "$T/$f"; done
+  for f in users vg pv lv close gone open back refuse calls shown answers log; do : > "$T/$f"; done
+  for f in sda1 sda2 sda3 sdb1 crypt0 root; do echo "id of $f" > "$T/$f"; done
   STEP=3 S_OK=$RED L_OK=$RED T_OK=$RED P_OK= DONE_PARTITIONING= CONFIRM=on
   PASSPHRASE= PASSPHRASE_KEYMAP= KEYMAP= C_OK=
   unset PARTITIONS ROOT BOOT SWAPFILE SWAPSIZE SWAP_ENABLED
@@ -88,7 +111,21 @@ storage_close_disk()
   cat "$T/close" >&2
   [ ! -s "$T/close" ]
 }
-vgchange() { called vgchange "$@"; }
+lvs()
+{
+  eq "lvs lists the active volumes" "--noheadings -o lv_uuid -S lv_active=active" "$(IFS=' '; echo "$*")" >&2
+  awk '$3 == "active" { print "  " $1 "-" $2 }' "$T/lv"
+}
+lvchange()
+{
+  local UUID FILE
+  called lvchange "$@"
+  while IFS=' ' read -r UUID FILE; do
+    [[ "${*: -1}" != *"lv_uuid=$UUID"[\ \)]* ]] || echo "id of $UUID" > "$FILE"
+  done < "$T/back"
+}
+partition_identity() { cat "$1" 2> /dev/null; }
+lsblk() { cat "$T/open"; }
 udevadm() { return 1; }
 hdparm() { :; }
 storage_stack() { return 1; }
@@ -275,13 +312,13 @@ partition_discs
 eq "cfdisk on a disk with something mounted" "cfdisk /dev/sda 0|" "$(calls | grep ^cfdisk)|$(messages)"
 
 # ------------------------------------------------------------- the old tools
-ACTIVATE='vgchange -ay -S vg_uuid=u1'
+ACTIVATE='lvchange -y -K -ay -S vg_missing_pv_count=0 && (lv_uuid=u1-root || lv_uuid=u1-home)'
 for PROG_IS in cfdisk fdisk parted; do
   reset
   encrypted
   selected
-  echo 'u4:broken:0:0:1:' >> "$T/vg"
-  echo 'u5:away:0:0:0:exported' >> "$T/vg"
+  # not active before, so left alone
+  echo 'u2 root - ' >> "$T/lv"
   SWAP_ENABLED=1
   answer /dev/sda $PROG_IS yes yes
   partition_discs
@@ -341,14 +378,23 @@ The full output is in $LOG." "$(messages)"
 done
 
 # a part of it was closed
+CLOSE_STUB=$(declare -f storage_close_disk)
 reset
 encrypted
 selected
 PARTITIONS+=( "$T/crypt0:/home:ext4:defaults:2::-F:no" )
-echo error > "$T/close"
-echo "$T/crypt0" > "$T/gone"
+echo '/dev/mapper/crypt0 crypt' > "$T/open"
 answer /dev/sda cfdisk yes yes
+storage_close_disk() { rm -f "${T:?}/crypt0"; : > "$T/open"; echo error; return 1; }
 partition_discs
+eval "$CLOSE_STUB"
+eq "closing fails halfway: the note" "msgbox: Closing what is on /dev/sda failed:
+
+error
+
+The full output is in $LOG.
+
+Some encrypted devices may be locked now (step Y)." "$(messages | sed '$d')"
 eq "closing fails halfway: the closed device goes" 2 ${#PARTITIONS[@]}
 eq "closing fails halfway: named" "msgbox: Closed and no longer selected in step M: $T/crypt0." "$(messages | tail -n 1)"
 
@@ -408,20 +454,102 @@ ${USED:+$ACTIVATE$'\n'}block_devices rescan" "$(calls)"
 done
 
 # canceled after closing: records of what stays locked go
-reset
-encrypted
-selected
-PARTITIONS=( "$T/sda1:/boot:ext4:defaults:2::-F:yes" "$T/root:/:ext4:defaults:1::-F:yes"
-  "$T/crypt0:swap:swap:defaults:0::-f:yes" "$T/sdb1:/home:ext4:defaults:2::-F:no" )
-ROOT=$T/root SWAP_ENABLED=1
-printf '%s\n' "$T/root" "$T/crypt0" > "$T/gone"
-EXPRESS_RESULT=cancel
-answer /dev/sda express_mkpart yes
+locked()
+{ # SWAPFILE
+  reset
+  encrypted
+  selected
+  PARTITIONS=( "$T/sda1:/boot:ext4:defaults:2::-F:yes" "$T/root:/:ext4:defaults:1::-F:yes"
+    "$T/crypt0:swap:swap:defaults:0::-f:yes" "$T/sdb1:/home:ext4:defaults:2::-F:no" )
+  ROOT=$T/root SWAP_ENABLED=1 SWAPFILE=$1
+  printf '%s\n' "$T/root" "$T/crypt0" > "$T/gone"
+  EXPRESS_RESULT=cancel
+  answer /dev/sda express_mkpart yes
+}
+OTHERS="$T/sda1:/boot:ext4:defaults:2::-F:yes $T/sdb1:/home:ext4:defaults:2::-F:no||$T/sda1"
+locked ''
 partition_discs
-eq "canceled, closed devices: the others stay" \
-  "$T/sda1:/boot:ext4:defaults:2::-F:yes $T/sdb1:/home:ext4:defaults:2::-F:no||$T/sda1|/swapfile|512|" "$(selection)"
-eq "canceled, closed devices: locked" "7 <$GREEN> <$RED> <$RED> <>" "$(state)"
+eq "canceled, closed devices: the others stay" "$OTHERS|||" "$(selection)"
+eq "canceled, closed devices: locked, S is open" "4 <> <$RED> <$RED> <>" "$(state)"
 eq "canceled, closed devices: message" "msgbox: Closed and no longer selected in step M: $T/root and $T/crypt0." "$(messages)"
+locked /swapfile
+partition_discs
+eq "canceled, closed devices, a swapfile: stays" "$OTHERS|/swapfile|512|" "$(selection)"
+eq "canceled, closed devices, a swapfile: S stays" "7 <$GREEN> <$RED> <$RED> <>" "$(state)"
+
+# only swap is gone
+for STEPS_IS in 7:5 3:3; do
+  locked ''
+  STEP=${STEPS_IS%:*}
+  echo "$T/crypt0" > "$T/gone"
+  partition_discs
+  eq "canceled, swap closed: / stays" "3 $T/root <> <>" "${#PARTITIONS[@]} $ROOT <$SWAP_ENABLED> <$SWAPSIZE>"
+  eq "canceled, swap closed: S is open" "${STEPS_IS#*:} <> <$GREEN> <> <>" "$(state)"
+done
+# one of two
+locked ''
+PARTITIONS+=( "$T/sda3:swap:swap:defaults:0::-f:yes" )
+echo "$T/crypt0" > "$T/gone"
+partition_discs
+eq "canceled, one of two swaps closed" "7 <$GREEN> <$GREEN> <> <>" "$(state)"
+
+# nothing is left
+locked /swapfile
+PARTITIONS=( "${PARTITIONS[@]:1:2}" ) BOOT=$T/root
+partition_discs
+eq "canceled, all closed: selection" "|||||" "$(selection)"
+eq "canceled, all closed: locked" "7 <$RED> <$RED> <$RED> <>" "$(state)"
+
+# --------------------------------------------------- two groups called lunar
+# u1 on the disk, with / on its root; u2 on another one: root isn't active, as
+# the name is taken, and data is
+two_groups()
+{ # PROG: closing fails for cfdisk, which clears the selection otherwise
+  reset
+  encrypted
+  selected
+  echo 'u2:lunar:0:0:0:' >> "$T/vg"
+  printf '%s\n' 'u2 data active /dev/lunar/data' 'u2 root - /dev/lunar/root' >> "$T/lv"
+  echo 'id of u1-root' > "$T/root"
+  PARTITIONS=( "$T/sda1:/boot:ext4:defaults:2::-F:yes" "$T/root:/:ext4:defaults:1::-F:yes" )
+  ROOT=$T/root
+  echo "$T/root" > "$T/gone"
+  echo "u1-root $T/root" > "$T/back"
+  [ "$1" != cfdisk ] || echo error > "$T/close"
+  EXPRESS_RESULT=cancel
+  answer /dev/sda "$1" yes yes
+}
+TWO='lvchange -y -K -ay -S vg_missing_pv_count=0 && (lv_uuid=u1-root || lv_uuid=u1-home || lv_uuid=u2-data)'
+for PROG_IS in express_mkpart cfdisk; do
+  W="two groups, $PROG_IS"
+  two_groups $PROG_IS
+  KEPT="$(selection) $(state)"
+  partition_discs
+  eq "$W: only what was active" "$TWO" "$(calls | grep ^lvchange)"
+  eq "$W: the volume is back" "$KEPT" "$(selection) $(state)"
+
+  # its group stays locked, and something else activates the other root
+  two_groups $PROG_IS
+  : > "$T/back"
+  udevadm() { echo 'id of u2-root' > "$T/root"; }
+  partition_discs
+  udevadm() { return 1; }
+  eq "$W: not the other root" "$T/sda1:/boot:ext4:defaults:2::-F:yes||$T/sda1|/swapfile|512|" "$(selection)"
+  eq "$W: locked" "7 <$GREEN> <$RED> <$RED> <>" "$(state)"
+  eq "$W: named" "msgbox: Closed and no longer selected in step M: $T/root." "$(messages | tail -n 1)"
+done
+
+# a device that was missing before and appears now is not the selected one
+two_groups express_mkpart
+rm -f "${T:?}/root"
+partition_discs
+eq "missing before: goes" "" "$ROOT"
+
+# new records are not compared with the old ones
+two_groups express_mkpart
+EXPRESS_RESULT=done
+partition_discs
+eq "guided: the new selection stays" "$T/sda3:/:ext4:defaults:1::-F:yes|" "${PARTITIONS[*]}|$(messages)"
 
 # only /home is gone: / stays selected
 reset
@@ -543,6 +671,11 @@ back to the same|lunar123|us|sv-latin1|us|us|
 none chosen before|lunar123|||sv-latin1|sv-latin1|Your passphrase was set with keymap defkeymap. At boot you will type it with sv-latin1.
 none chosen before, the default|lunar123|||defkeymap|defkeymap|
 none chosen before, the default by its other name|lunar123|||us|us|
+us by its other name|lunar123|us|us|defkeymap|defkeymap|
+defkeymap by its other name|lunar123|defkeymap|defkeymap|us|us|
+from defkeymap|lunar123|defkeymap|defkeymap|sv-latin1|sv-latin1|Your passphrase was set with keymap defkeymap. At boot you will type it with sv-latin1.
+to us|lunar123|sv-latin1|sv-latin1|us|us|Your passphrase was set with keymap sv-latin1. At boot you will type it with us.
+to defkeymap|lunar123|sv-latin1|sv-latin1|defkeymap|defkeymap|Your passphrase was set with keymap sv-latin1. At boot you will type it with defkeymap.
 Cancel|lunar123|us|us|-|us|
 Cancel, none chosen before|lunar123|||-||
 ROWS
