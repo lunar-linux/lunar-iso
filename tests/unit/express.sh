@@ -1,0 +1,442 @@
+#!/usr/bin/env bash
+# Unit tests of the guided layouts (lunar-install/lib/express_mkpart.lunar):
+# bash tests/unit/express.sh
+# No root and no devices: the storage commands are functions that log their
+# arguments to $T/calls and keep a model in $T. The dialog takes its answers
+# from $T/answers and logs what it showed to $T/shown.
+
+HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 1
+T=$(mktemp -d) && [ -d "$T" ] || exit 1
+trap 'rm -rf "${T:?}"' EXIT
+export IFS=$'\t\n'
+unset LC_ALL
+FAILED=0
+LOG=$T/log
+MEMINFO=$T/meminfo
+DIALOG="dlg
+--stdout"
+DISK=$T/sda
+GB=1073741824
+PW=' lunar 123 '
+
+for lib in dialogs storage filesystems luks lvm target express_mkpart; do
+  . "$HERE/../../lunar-install/lib/$lib.lunar" || exit 1
+done
+
+eq()
+{ # DESCRIPTION EXPECTED ACTUAL
+  if [ "$2" != "$3" ]; then
+    printf 'FAIL: %s\n  expected: %q\n  got:      %q\n' "$1" "$2" "$3"
+    FAILED=1
+  fi
+}
+
+# ---------------------------------------------------------------- the model
+# vg:   "UUID:NAME:SIZE:FREE:MISSING:" lines
+# pv:   "DEV UUID NAME" lines
+# open: "NAME TYPE" lines, the opened devices and active volumes on DISK
+# busy: how many times wipefs still finds a partition in use
+# fail: this command line fails with 9 lines
+reset()
+{ # [bios|uefi] [DISK_MB]
+  local f
+  rm -f "$DISK"?*
+  for f in calls vg pv open fail answers shown stdin log; do : > "$T/$f"; done
+  echo 0 > "$T/busy"
+  echo "MemTotal: 2000000 kB" > "$MEMINFO"
+  EFI_FIRMWARE_DIR=$T
+  [ "$1" == uefi ] || EFI_FIRMWARE_DIR=$T/none
+  BYTES=$(( ${2:-10240} * 1048576 ))
+  PARTITIONS=( /dev/old1:/home:ext4:defaults:2::-F:no )
+  ROOT=/dev/old2 BOOT=/dev/old3 SWAPFILE=/oldswap SWAPSIZE=77 SWAP_ENABLED=old
+  STEP=3 S_OK=s L_OK=l T_OK=t DONE_PARTITIONING=
+  PASSPHRASE= PASSPHRASE_KEYMAP= KEYMAP=us CONFIRM=on
+}
+
+called()
+{
+  local IFS=' '
+  echo "$*" >> "$T/calls"
+  if [ "$*" == "$(cat "$T/fail")" ]; then
+    seq 1 9 | sed "s/^/$1 error /" >&2
+    return 5
+  fi
+}
+calls() { sed "s|$T|DIR|g" "$T/calls"; }
+variables()
+{
+  declare -p PARTITIONS ROOT BOOT SWAPFILE SWAPSIZE SWAP_ENABLED STEP S_OK L_OK T_OK \
+    DONE_PARTITIONING PASSPHRASE PASSPHRASE_KEYMAP 2>&1
+}
+
+parted()
+{
+  called parted "${@/#$DISK/DISK}" || return
+  if [[ $3 == mkpart* ]]; then echo x >> "$T/made"; fi
+  if [[ $3 == mklabel* ]]; then : > "$T/made"; fi
+}
+partprobe()
+{
+  local n
+  called partprobe "$@" || return
+  for (( n=1 ; n<=$(grep -c x "$T/made") ; n++ )); do : > "$DISK$n"; done
+}
+wipefs()
+{
+  local n
+  called wipefs "$@" || return
+  n=$(cat "$T/busy")
+  if (( n > 0 )); then echo $(( n - 1 )) > "$T/busy"; return 1; fi
+  drop pv "^${!#} "
+}
+drop() { grep -v "$2" "$T/$1" > "$T/new"; mv "$T/new" "$T/$1"; }
+cryptsetup()
+{
+  case $1 in
+    close) called cryptsetup "$@" && drop open "/$2 " ;;
+    *)
+      cat >> "$T/stdin"; echo '|' >> "$T/stdin"
+      called cryptsetup "$@" || return
+      [ "$1" != open ] || echo "/dev/mapper/${!#} crypt" >> "$T/open"
+      ;;
+  esac
+}
+dmsetup() { grep -q "/$2 " "$T/open"; }
+vgcreate()
+{
+  called vgcreate "$@" || return
+  echo "new:$2:0:0:0:" >> "$T/vg"
+  echo "$3 new $2" >> "$T/pv"
+}
+lvcreate()
+{
+  called lvcreate "$@" || return
+  echo "/dev/mapper/${!#}-${*: -2:1} lvm" >> "$T/open"
+}
+vgchange() { called vgchange "$@" && drop open ' lvm$'; }
+vgs() { sed 's/^/  /' "$T/vg"; }
+lvs() { sed -n 's/ lvm$//p' "$T/open"; }
+pvs()
+{
+  case $* in
+    *-S*) awk -v u="${*: -1}" '"vg_uuid=" $2 == u { print "  " $1 ":1" }' "$T/pv" ;;
+    *) awk -v d="${*: -1}" -v f="$3" '$1 == d { print "  " (f == "vg_name" ? $3 : $2) }' "$T/pv" ;;
+  esac
+}
+lsblk()
+{
+  if [ "${!#}" == "$DISK" ]; then
+    echo "$DISK disk"
+    printf '%s part\n' "$DISK"[0-9]
+    cat "$T/open"
+  else
+    echo "${!#} lvm"
+  fi
+}
+blockdev() { called blockdev "$@" > /dev/null && echo $BYTES; }
+hdparm() { echo TRIM; }
+udevadm() { return 1; }
+sync() { :; }
+sleep() { echo sleep >> "$T/slept"; }
+block_devices() { local IFS=' '; echo "block_devices $* ${#PARTITIONS[@]}" >> "$T/calls"; }
+# device nodes below /dev can't be made here
+eval "real_$(declare -f express_wait)"
+express_wait() { [[ $1 == /dev/* ]] || real_express_wait "$@"; }
+
+# answers: one per line; "-" is Cancel or No, "=" the prefilled text
+answer() { printf '%s\n' "$@" > "$T/answers"; }
+dlg()
+{
+  local kind='' title='' flags='' text ans
+  while [ -z "$kind" ]; do
+    case $1 in
+      --msgbox|--yesno|--inputbox|--passwordbox|--menu) kind=${1#--} ;;
+      --title) title=$2; shift ;;
+      --default-item) flags+=" [$2]"; shift ;;
+      --defaultno) flags+=" defaultno" ;;
+    esac
+    shift
+  done
+  text=$1
+  shift 3
+  echo "$kind$flags: $title${title:+|}$text" >> "$T/shown"
+  [ "$kind" != msgbox ] || return 0
+  if [ ! -s "$T/answers" ]; then echo "UNEXPECTED" >> "$T/shown"; return 1; fi
+  ans=$(head -n 1 "$T/answers")
+  sed 1d "$T/answers" > "$T/rest"
+  mv "$T/rest" "$T/answers"
+  case $kind,$ans in
+    *,-) return 1 ;;
+    yesno,*) return 0 ;;
+    inputbox,=) echo "$1" ;;
+    *) echo "$ans" ;;
+  esac
+}
+questions()
+{ # LAYOUT [SIZE]: the answers up to the summary
+  case $1 in
+    encrypted) printf '%s\n' "$1" "$PW" "$PW" ;;
+    encrypted-lvm) printf '%s\n' "$1" "$PW" "$PW" "${2:-=}" ;;
+    lvm) printf '%s\n' "$1" "${2:-=}" ;;
+    *) echo "$1" ;;
+  esac
+}
+start()
+{ # LAYOUT [SIZE]
+  answer $(questions "$@") yes
+  express_mkpart "$DISK"
+}
+changes() { calls | grep -Ev '^(blockdev|block_devices) '; }
+
+# ------------------------------------------------------ records and commands
+# The parted calls of the version before the layouts, with 1024 MB of swap
+OLD_bios='parted DISK --script mklabel gpt
+parted DISK --script mkpart primary fat32 0 1MB
+parted DISK --script set 1 bios_grub on
+parted DISK --script mkpart primary ext4 1MB 512M
+parted DISK --script set 2 boot on
+parted DISK --script mkpart primary ext4 512M -1024M
+parted DISK --script mkpart primary linux-swap -1024M 100%'
+OLD_uefi='parted DISK --script mklabel gpt
+parted DISK --script mkpart primary fat32 0 512M
+parted DISK --script set 1 boot on
+parted DISK --script mkpart primary ext4 512M -1024M
+parted DISK --script mkpart primary linux-swap -1024M 100%'
+
+for FW in bios uefi; do
+  if [ $FW == bios ]; then
+    B=2 BOOT_RECORD=ext4:defaults,noatime,discard:2::-F:yes OLD=$OLD_bios
+  else
+    B=1 BOOT_RECORD=vfat:defaults,noatime:2::-F32:yes OLD=$OLD_uefi
+  fi
+  M=$(( B + 1 ))
+  P=$DISK$M
+  for LAYOUT in standard encrypted lvm encrypted-lvm; do
+    W="$LAYOUT/$FW"
+    reset $FW
+    start $LAYOUT
+    eq "$W: status" 0 $?
+    PARTS=$(printf 'wipefs -a DIR/sda%s\n' $(seq 1 $M))
+    CRYPT="wipefs -a DIR/sda$M
+cryptsetup luksFormat -q --type luks2 --key-file=- DIR/sda$M
+cryptsetup open --type luks --key-file=- DIR/sda$M crypt0"
+    ONE="$(sed '/512M -1024M/,$d' <<< "$OLD")
+parted DISK --script mkpart primary ext4 512M 100%"
+    R=/dev/lunar/root S=/dev/lunar/swap FILE= PV=DIR/sda$M
+    case $LAYOUT in
+      standard)
+        R=$P S=$DISK$(( M + 1 ))
+        WANT="$OLD
+partprobe DIR/sda
+$PARTS
+wipefs -a DIR/sda$(( M + 1 ))"
+        ;;
+      encrypted)
+        R=/dev/mapper/crypt0 S= FILE=/swapfile
+        WANT="$ONE
+partprobe DIR/sda
+$PARTS
+$CRYPT"
+        ;;
+      lvm)
+        WANT="$ONE
+parted DISK --script set $M lvm on
+partprobe DIR/sda
+$PARTS"
+        ;;
+      encrypted-lvm)
+        PV=/dev/mapper/crypt0
+        WANT="$ONE
+partprobe DIR/sda
+$PARTS
+$CRYPT"
+        ;;
+    esac
+    if [[ $LAYOUT == *lvm ]]; then
+      WANT+="
+wipefs -a $PV
+vgcreate -y lunar $PV
+lvcreate -y -W y --devices $PV -L 1024m -n swap lunar
+lvcreate -y -W y --devices $PV -L 20g -n root lunar"
+      # 8 GB available, so the default takes everything
+      WANT=${WANT/-L 20g/-l 100%FREE}
+    fi
+    eq "$W: commands" "$WANT" "$(changes)"
+    RECORDS="$DISK$B:/boot:$BOOT_RECORD
+$R:/:ext4:defaults,noatime,discard:2::-F:yes"
+    [ -z "$S" ] || RECORDS+="
+$S:swap:swap:defaults,discard:2::-f:yes"
+    eq "$W: records" "$RECORDS" "$(printf '%s\n' "${PARTITIONS[@]}")"
+    eq "$W: state" "$R $DISK$B <$FILE> 1024 <${S:+1}> 6 \\Z2 <> <> 1" \
+      "$ROOT $BOOT <$SWAPFILE> $SWAPSIZE <$SWAP_ENABLED> $STEP $S_OK <$L_OK> <$T_OK> $DONE_PARTITIONING"
+    eq "$W: rescan knows the records" "block_devices rescan ${#PARTITIONS[@]}" "$(tail -n 1 "$T/calls")"
+    eq "$W: no message" "" "$(grep -E '^msgbox|UNEXPECTED' "$T/shown")"
+    if [[ $LAYOUT == encrypted* ]]; then
+      eq "$W: passphrase" "$PW|"$'\n'"$PW|" "$(cat "$T/stdin")"
+    fi
+    eq "$W: passphrase in the log or an argument" "" "$(grep -hF "$PW" "$LOG" "$T/calls")"
+
+    # --------------------------------------------- each command failing
+    for LINE in $(sort -u "$T/calls" | grep -vE '^(blockdev|block_devices)'); do
+      reset $FW
+      echo "$LINE" > "$T/fail"
+      WHY="$W: $LINE fails"
+      start $LAYOUT
+      eq "$WHY: status" 1 $?
+      eq "$WHY: PARTITIONS" 0 ${#PARTITIONS[@]}
+      eq "$WHY: STEP" 3 $STEP
+      eq "$WHY: nothing stays open" "" "$(cat "$T/open")"
+      eq "$WHY: one message" 1 "$(grep -c '^msgbox' "$T/shown")"
+      eq "$WHY: message" "$(seq 2 9 | sed "s/^/${LINE%% *} error /")" \
+        "$(sed -n '/^msgbox/,$p' "$T/shown" | grep ' error ')"
+      eq "$WHY: log" "${LINE%% *} error 1" "$(grep -m1 ' error ' "$LOG")"
+      # what was made on the last partition is cleared
+      if [[ $LINE == *create* ]]; then
+        eq "$WHY: cleared" "wipefs -a $P" "$(grep -v ^block_devices "$T/calls" | tail -n 1)"
+        eq "$WHY: no group left" "" "$(grep "^$P " "$T/pv")"
+      fi
+      [[ $LAYOUT != encrypted* ]] || eq "$WHY: passphrase in the log" "" "$(grep -F "$PW" "$LOG")"
+    done
+  done
+done
+
+# ------------------------------------------------------------------ cancel
+canceled()
+{ # DESCRIPTION ANSWERS...
+  local before
+  before=$(variables)
+  answer "${@:2}"
+  express_mkpart "$DISK"
+  eq "$1: status" 1 $?
+  eq "$1: variables" "$before" "$(variables)"
+  eq "$1: nothing done" "" "$(changes)"
+  eq "$1: answers used" "" "$(cat "$T/answers")"
+}
+for OLD_PW in '' 'the old one'; do
+  for LAYOUT in standard encrypted lvm encrypted-lvm; do
+    LINES_ASKED=( $(questions $LAYOUT) )
+    for (( N=0 ; N<=${#LINES_ASKED[@]} ; N++ )); do
+      reset
+      PASSPHRASE=$OLD_PW PASSPHRASE_KEYMAP=${OLD_PW:+de}
+      REPLIES=( "${LINES_ASKED[@]:0:N}" - )
+      # the menu that offers the old passphrase comes after the layout
+      if [ -n "$OLD_PW" ] && [[ $LAYOUT == encrypted* ]] && (( N > 0 )); then
+        canceled "$LAYOUT, Cancel at the reuse menu" $LAYOUT -
+        reset
+        PASSPHRASE=$OLD_PW PASSPHRASE_KEYMAP=de
+        REPLIES=( $LAYOUT New "${LINES_ASKED[@]:1:N-1}" - )
+      fi
+      canceled "$LAYOUT, <$OLD_PW>, Cancel at question $N" "${REPLIES[@]}"
+    done
+  done
+done
+
+for LAYOUT in encrypted lvm encrypted-lvm; do
+  reset bios 1024
+  canceled "$LAYOUT, too small" $LAYOUT
+  eq "$LAYOUT, too small: message" 'msgbox: This disk is too small.' "$(tail -n 1 "$T/shown")"
+done
+reset
+express_mkpart ''; eq "no disk" 1 $?
+eq "no disk: nothing done" "" "$(calls)$(cat "$T/shown")"
+reset
+echo "blockdev --getsize64 $DISK" > "$T/fail"
+canceled "unknown size" lvm
+
+# -------------------------------------------------------------------- size
+while IFS='|' read -r size option; do
+  reset bios 244198
+  echo "MemTotal: 8000000 kB" > "$MEMINFO"
+  if [ -n "$option" ]; then
+    start lvm "$size"
+    eq "size <$size>" "lvcreate -y -W y --devices DIR/sda3 $option -n root lunar" "$(changes | tail -n 1)"
+  else
+    answer lvm "$size" -
+    express_mkpart "$DISK"
+    eq "size <$size>: message" 'msgbox: Enter a whole number from 1 to 222.' "$(grep ^msgbox "$T/shown")"
+    eq "size <$size>: nothing done" "" "$(changes)"
+  fi
+done << 'ROWS'
+=|-L 111g
+1|-L 1g
+221|-L 221g
+222|-l 100%FREE
+0|
+223|
+050|
+50.5|
+50G|
+abc|
+|
+18446744073709551617|
+ROWS
+eq "size question" 'inputbox: Size of the root volume|The volume group "lunar" has 222 GB available after swap. Space you don'\''t use now stays free for more volumes, such as /home, or for growing root later.\n\nSize in GB (1-222):' \
+  "$(grep -m1 ^inputbox "$T/shown")"
+eq "layout menu" "menu [standard]: Disk layout for $DISK|" "$(head -n 1 "$T/shown")"
+reset bios 2200
+answer lvm yes
+express_mkpart "$DISK"; eq "1 GB available: no size question" 0 $?
+eq "1 GB available: root" "lvcreate -y -W y --devices DIR/sda3 -l 100%FREE -n root lunar" "$(changes | tail -n 1)"
+
+# ----------------------------------------------------------------- summary
+FORGET='\n\nIf you forget the passphrase, your data cannot be recovered.'
+FREE='\n\n111.0 GB stays free in volume group lunar for more volumes (step G).'
+summary()
+{ # LAYOUT SIZE LINES
+  reset "$FW" 244198
+  echo "MemTotal: 8000000 kB" > "$MEMINFO"
+  answer $(questions "$1" "$2") -
+  express_mkpart "$DISK"
+  eq "summary of $1, $2" "yesno: Everything on $DISK will be erased.\n\n/boot: 0.5 GB, $3" "$(tail -n 1 "$T/shown")"
+}
+FW=bios
+summary standard '' 'ext4\n/: 223.0 GB, ext4\nswap: 15.0 GB'
+summary encrypted '' "ext4\n/: 238.0 GB, ext4, encrypted\n/swapfile: 15.8 GB, swap, encrypted$FORGET"
+summary lvm = "ext4\n/: 111.0 GB, ext4\nswap: 15.8 GB$FREE"
+summary encrypted-lvm = "ext4\n/: 111.0 GB, ext4, encrypted\nswap: 15.8 GB, encrypted$FREE$FORGET"
+summary lvm 222 'ext4\n/: 222.2 GB, ext4\nswap: 15.8 GB'
+summary lvm 221 "ext4\n/: 221.0 GB, ext4\nswap: 15.8 GB${FREE/111/1}"
+FW=uefi
+summary standard '' 'vfat\n/: 223.0 GB, ext4\nswap: 15.0 GB'
+for LAYOUT in standard encrypted-lvm; do
+  reset
+  CONFIRM=off
+  answer $(questions $LAYOUT)
+  express_mkpart "$DISK"; eq "$LAYOUT, CONFIRM=off" 0 $?
+  eq "$LAYOUT, CONFIRM=off: no summary" "" "$(grep -E '^yesno|UNEXPECTED' "$T/shown")"
+done
+
+# -------------------------------------------------------------- group name
+while IFS='|' read -r what want vg pv; do
+  reset
+  : > "${DISK}3"
+  tr ' ' '\n' <<< "$vg" > "$T/vg"
+  tr ',' '\n' <<< "$pv" | sed "s|DISK|$DISK|" > "$T/pv"
+  eq "group name, $what" "$want" "$(express_group_name "$DISK")"
+done << 'ROWS'
+no group|lunar||
+another name|lunar|u1:lunar2:0:0:0:|/dev/sdb1 u1 lunar2
+on another disk|lunar1|u1:lunar:0:0:0:|/dev/sdb1 u1 lunar
+two on another disk|lunar2|u1:lunar:0:0:0: u2:lunar1:0:0:0:|/dev/sdb1 u1 lunar,/dev/sdb2 u2 lunar1
+on this disk only|lunar|u1:lunar:0:0:0:|DISK3 u1 lunar
+also on another disk|lunar1|u1:lunar:0:0:0:|DISK3 u1 lunar,/dev/sdb1 u1 lunar
+a disk is missing|lunar1|u1:lunar:0:0:1:|DISK3 u1 lunar
+two with the name|lunar1|u1:lunar:0:0:0: u2:lunar:0:0:0:|DISK3 u1 lunar,/dev/sdb1 u2 lunar
+disks unknown|lunar1|u1:lunar:0:0:0:|
+ROWS
+
+# ------------------------------------------------------------------ waiting
+reset
+: > "$T/slept"
+real_express_wait "$T/log" "$T/missing" 2> "$T/err"; eq "a node that doesn't appear" 1 $?
+eq "a node that doesn't appear: message" "$T/missing did not appear." "$(cat "$T/err")"
+eq "a node that doesn't appear: gives up" 100 "$(wc -l < "$T/slept" | tr -d ' ')"
+
+# an old group came back and was started on the new partition
+reset
+echo 2 > "$T/busy"
+start lvm; eq "partition in use for a moment" 0 $?
+eq "partition in use for a moment: retries" 3 "$(grep -c "^wipefs -a ${DISK}1$" "$T/calls")"
+
+[ $FAILED == 0 ] && echo PASS
+exit $FAILED

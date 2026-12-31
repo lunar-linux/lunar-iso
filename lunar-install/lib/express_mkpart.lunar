@@ -14,124 +14,298 @@
 #                                                           #
 #############################################################
 
-##########################################################################
-# This creates a partition table with the following entries:
+# The guided layouts of step P: a GPT with
 #
-# 1) A boot/EFI partition at the beginning of the disk, arbitrarily
-#    sized at 512M
-# 2) A swap partition at the end of the disk, twice the size of RAM, and
-# 3) A Linux partition between them taking up the remainder of the disk
-#    space.
-##########################################################################
+# 1) a BIOS boot partition for grub, 1 MB, without UEFI only
+# 2) /boot, or the EFI partition mounted there, up to 512 MB
+# 3) the rest: root and swap partitions (standard), or one partition for
+#    LUKS (encrypted), LVM (lvm) or LVM on LUKS (encrypted-lvm)
+#
+# The helpers use the local variables of express_mkpart.
 
-express_mkpart() {
-    local DISK
-    local BOOT_FS
-    local PARTNUM
-    local PARTNAME
-    local START
-    local FORCE
-
-    DISK=$1
-    BOOT_FS=fat32
-
-    local BOOTPART_SIZE=512M
-
-    SWAPSIZE=$(awk '
-        /^MemTotal:/ {
-            memsize=$2
-
-            # Round swap size up a little bit
-            base_swapsize = (int(memsize/128000)+1)*128
-
-            # If there is more than 8G of RAM, let swap
-            # be memory plus an extra couple of gigabytes
-            #
-            # Otherwise just let it be twice RAM
-            if(memsize > 8388608) {
-                print base_swapsize + 2048
-            } else {
-                print base_swapsize * 2
-            }
-        }' /proc/meminfo)
-
-    DISKSIZE=$(parted $DISK 'unit mib print devices' |
-               grep $DISK |
-               sed 's/.*(\(.*\)mib)/\1/i')
-
-    # If swap would be more than 10% disk size, then just use 10% of the
-    # disk for swap
-    if (( SWAPSIZE > ( DISKSIZE/10) ))
-    then
-        SWAPSIZE=$((DISKSIZE/10))
+# A name for the new group. One that is only on DISK is about to be erased, so
+# installing again gives the same name.
+express_group_name()
+{ # DISK
+  local RECORD UUID GROUP SIZE FREE MISSING EXPORTED DEV DEVS ERASED TAKEN='' NAME=lunar N=0
+  ERASED=$(storage_users "$1" 2>> "$LOG" | cut -d' ' -f1)
+  for RECORD in $(lvm_groups); do
+    IFS=: read -r UUID GROUP SIZE FREE MISSING EXPORTED <<< "$RECORD"
+    DEVS=$(lvm_disks "$UUID" | cut -d: -f1)
+    if [ "$MISSING" != "0" ] || [ -z "$DEVS" ]; then
+      TAKEN+=$GROUP$'\n'
+      continue
     fi
+    for DEV in $DEVS; do
+      if ! grep -qxF -- "$DEV" <<< "$ERASED"; then
+        TAKEN+=$GROUP$'\n'
+        break
+      fi
+    done
+  done
+  while grep -qxF -- "$NAME" <<< "$TAKEN"; do
+    NAME=lunar$(( ++N ))
+  done
+  echo "$NAME"
+}
 
-    parted $DISK --script mklabel gpt >> $LOG 2>&1
 
-    PARTNUM=0
-    START=0
-
-    # If this isn't an EFI system, make a bit of room at the start of the disk
-    # for grub
-    if [ ! -d /sys/firmware/efi ]
-    then
-        # BIOS boot partition
-        ((PARTNUM++))
-        START=1MB
-        parted $DISK --script "mkpart primary fat32 0 $START" >> $LOG 2>&1
-        parted $DISK --script "set ${PARTNUM} bios_grub on" >> $LOG 2>&1
-        BOOT_FS=ext4
+# sets ROOT_GB; fails on Cancel
+express_ask_size()
+{
+  while true; do
+    ROOT_GB=$($DIALOG --title "Size of the root volume" --inputbox \
+      "The volume group \"$VG\" has $AVAILABLE GB available after swap. Space you don't use now stays free for more volumes, such as /home, or for growing root later.\n\nSize in GB (1-$AVAILABLE):" \
+      0 0 "$(storage_root_default "$AVAILABLE")") || return 1
+    # not too many digits for bash to compare
+    if [[ $ROOT_GB =~ ^[1-9][0-9]{0,11}$ ]] && (( ROOT_GB <= AVAILABLE )); then
+      return 0
     fi
+    msgbox "Enter a whole number from 1 to $AVAILABLE."
+  done
+}
 
-    # boot/EFI partition
-    ((PARTNUM++))
-    parted $DISK --script "mkpart primary $BOOT_FS $START $BOOTPART_SIZE" >> $LOG 2>&1
-    parted $DISK --script "set ${PARTNUM} boot on" >> $LOG 2>&1
-    case $BOOT_FS in
-        fat32)
-            # gparted calls it "fat32", but mkfs wants "vfat", so...
-            BOOT_FS=vfat
-            FORCE=-F32
-        ;;
 
-        *)
-            FORCE=-F
-        ;;
-    esac
+express_confirm()
+{
+  local MB=1048576 MARK='' TEXT SIZE
+  [ "$CONFIRM" != "off" ] || return 0
+  [[ $LAYOUT != encrypted* ]] || MARK=", encrypted"
+  TEXT="Everything on $DISK will be erased.\n\n/boot: $(nice_size 512000000), $BOOT_FS"
+  case $LAYOUT in
+    standard)
+      # parted's M is 1000 * 1000
+      SIZE=$(( DISK_BYTES - (512 + SWAP) * 1000000 ))
+      TEXT+="\n/: $(nice_size $(( SIZE > 0 ? SIZE : 0 ))), ext4"
+      TEXT+="\nswap: $(nice_size $(( SWAP * 1000000 )))"
+      ;;
+    encrypted)
+      # 16 MB: the LUKS header
+      TEXT+="\n/: $(nice_size $(( DISK_BYTES - 512000000 - 16 * MB ))), ext4$MARK"
+      TEXT+="\n/swapfile: $(nice_size $(( SWAP * MB ))), swap$MARK"
+      ;;
+    *)
+      if (( ROOT_GB == AVAILABLE )); then
+        # the overhead is that of storage_available_gb
+        SIZE=$(( (DISK_MB - 489 - SWAP - 24) * MB ))
+      else
+        SIZE=$(( ROOT_GB * 1024 * MB ))
+      fi
+      TEXT+="\n/: $(nice_size $SIZE), ext4$MARK"
+      TEXT+="\nswap: $(nice_size $(( SWAP * MB )))$MARK"
+      if (( ROOT_GB < AVAILABLE )); then
+        TEXT+="\n\n$(nice_size $(( (AVAILABLE - ROOT_GB) * 1024 * MB ))) stays free in volume group $VG for more volumes (step G)."
+      fi
+      ;;
+  esac
+  if [ -n "$MARK" ]; then
+    TEXT+="\n\nIf you forget the passphrase, your data cannot be recovered."
+  fi
+  $DIALOG --yesno "$TEXT" 0 0
+}
 
-    PARTNAME=$(part_dev $DISK $PARTNUM)
 
-    PARTITIONS[${#PARTITIONS[@]}]="${PARTNAME}:/boot:${BOOT_FS}:$(determine_mount_opts ${DISK} ${BOOT_FS}):$(determine_fsck_pass /boot)::${FORCE}:yes"
-    BOOT=$PARTNAME
-    block_devices use $BOOT
+express_wait()
+{ # DEV...
+  local DEV N
+  udevadm settle > /dev/null 2>&1
+  for DEV in "$@"; do
+    for (( N=0 ; N<100 ; N++ )); do
+      [ ! -e "$DEV" ] || continue 2
+      sleep 0.1
+    done
+    echo "$DEV did not appear." >&2
+    return 1
+  done
+}
 
-    # Root partition
-    ((PARTNUM++))
-    PARTNAME=$(part_dev $DISK $PARTNUM)
 
-    parted $DISK --script "mkpart primary ext4 $BOOTPART_SIZE -${SWAPSIZE}M" >> $LOG 2>&1
-    PARTITIONS[${#PARTITIONS[@]}]="${PARTNAME}:/:ext4:$(determine_mount_opts ${DISK} ext4):$(determine_fsck_pass /)::-F:yes"
-    ROOT=$PARTNAME
-    block_devices use $ROOT
+# An old signature can be back at the same place, and udev may already have
+# started the volume group it belongs to.
+express_wipe()
+{ # PARTITION
+  local N
+  for N in 1 2 3; do
+    ! wipefs -a "$1" || return 0
+    sleep 1
+    storage_close_disk "$DISK"
+  done
+  return 1
+}
 
-    # Swap partition
-    ((PARTNUM++))
-    PARTNAME=$(part_dev $DISK $PARTNUM)
 
-    parted $DISK --script "mkpart primary linux-swap -${SWAPSIZE}M 100%" >> $LOG 2>&1
-    PARTITIONS[${#PARTITIONS[@]}]="${PARTNAME}:swap:swap:$(determine_mount_opts ${DISK} swap):$(determine_fsck_pass /)::-f:yes"
+express_partition()
+{
+  local START=0 TYPE=$BOOT_FS N PART
+  # parted has its own name for it
+  [ "$TYPE" != "vfat" ] || TYPE=fat32
+
+  storage_close_disk "$DISK" &&
+    parted "$DISK" --script "mklabel gpt" || return 1
+  if [ -n "$BIOS" ]; then
+    START=1MB
+    parted "$DISK" --script "mkpart primary fat32 0 $START" &&
+      parted "$DISK" --script "set 1 bios_grub on" || return 1
+  fi
+  parted "$DISK" --script "mkpart primary $TYPE $START 512M" &&
+    parted "$DISK" --script "set $BOOT_NUM boot on" || return 1
+  if [ "$LAYOUT" == "standard" ]; then
+    parted "$DISK" --script "mkpart primary ext4 512M -${SWAP}M" &&
+      parted "$DISK" --script "mkpart primary linux-swap -${SWAP}M 100%" || return 1
+  else
+    parted "$DISK" --script "mkpart primary ext4 512M 100%" || return 1
+    if [ "$LAYOUT" == "lvm" ]; then
+      parted "$DISK" --script "set $MAIN_NUM lvm on" || return 1
+    fi
+  fi
+
+  # make sure the kernel and the rest of the installer see the new partitions
+  sync
+  partprobe "$DISK" || return 1
+  for (( N=1 ; N<=LAST_NUM ; N++ )); do
+    PART=$(part_dev "$DISK" $N)
+    express_wait "$PART" && express_wipe "$PART" || return 1
+  done
+}
+
+
+# LUKS and LVM on the partition after /boot; prints the root device last
+express_storage()
+{
+  local DEV NAME UUID SIZE_OPTION=( -l 100%FREE )
+  DEV=$(part_dev "$DISK" $MAIN_NUM)
+  if [[ $LAYOUT == encrypted* ]]; then
+    printf %s "$PASSPHRASE" | luks_format "$DEV" || return 1
+    NAME=$(printf %s "$PASSPHRASE" | luks_open "$DEV") && [ -n "$NAME" ] || return 1
+    DEV=/dev/mapper/$NAME
+    express_wait "$DEV" || return 1
+  fi
+  if [ -n "$VG" ]; then
+    lvm_create_group "$VG" "$DEV" || return 1
+    UUID=$(lvm_group_of "$DEV")
+    if [ -z "$UUID" ]; then
+      echo "Volume group $VG could not be found on $DEV." >&2
+      return 1
+    fi
+    if (( ROOT_GB < AVAILABLE )); then
+      SIZE_OPTION=( -L "${ROOT_GB}g" )
+    fi
+    # swap first: root can take all that is left
+    lvm_create_volume "$UUID" "$VG" swap -L "${SWAP}m" &&
+      lvm_create_volume "$UUID" "$VG" root "${SIZE_OPTION[@]}" &&
+      express_wait "/dev/$VG/swap" "/dev/$VG/root" || return 1
+    DEV=/dev/$VG/root
+  fi
+  echo "$DEV"
+}
+
+
+# sets OUTPUT to what FUNCTION prints
+express_run()
+{ # FUNCTION
+  local STATUS
+  OUTPUT=$("$1" < /dev/null 2>&1)
+  STATUS=$?
+  luks_log "$OUTPUT"
+  return $STATUS
+}
+
+
+# close and clear what was made, so that it isn't in the way of another attempt
+express_cleanup()
+{ # [PARTITION]
+  storage_close_disk "$DISK" >> "$LOG" 2>&1
+  [ -z "$1" ] || wipefs -a "$1" >> "$LOG" 2>&1
+  block_devices rescan
+}
+
+
+express_mkpart()
+{ # DISK
+  local DISK=$1 LAYOUT DISK_BYTES DISK_MB SWAP AVAILABLE ROOT_GB VG=''
+  local BIOS='' BOOT_FS=vfat BOOT_FORCE=-F32 BOOT_NUM=1 MAIN_NUM LAST_NUM OUTPUT SWAP_DEV=''
+  local OLD_PASSPHRASE=$PASSPHRASE OLD_KEYMAP=$PASSPHRASE_KEYMAP
+  [ -n "$DISK" ] || return 1
+
+  LAYOUT=$($DIALOG --title "Disk layout for $DISK" --default-item "standard" --menu "" 0 0 0 \
+    "standard"      "Plain partitions" \
+    "encrypted"     "Everything except /boot encrypted" \
+    "lvm"           "LVM: volumes can be added and resized" \
+    "encrypted-lvm" "LVM, with everything except /boot encrypted") && [ -n "$LAYOUT" ] || return 1
+
+  if ! OUTPUT=$(blockdev --getsize64 "$DISK" 2>&1); then
+    luks_log "$OUTPUT"
+    luks_failed "Reading the size of $DISK" "$OUTPUT"
+    return 1
+  fi
+  DISK_BYTES=$OUTPUT
+  DISK_MB=$(( DISK_BYTES / 1048576 ))
+  SWAP=$(storage_swap_mb $DISK_MB)
+  AVAILABLE=$(storage_available_gb $DISK_MB $SWAP)
+  ROOT_GB=$AVAILABLE
+  if ! uefi_boot; then
+    BIOS=yes
+    BOOT_FS=ext4
+    BOOT_FORCE=-F
+    BOOT_NUM=2
+  fi
+  MAIN_NUM=$(( BOOT_NUM + 1 ))
+  LAST_NUM=$MAIN_NUM
+  [ "$LAYOUT" != "standard" ] || LAST_NUM=$(( MAIN_NUM + 1 ))
+
+  if [ "$LAYOUT" != "standard" ] && (( AVAILABLE < 1 )); then
+    msgbox "This disk is too small."
+    return 1
+  fi
+  if [[ $LAYOUT == *lvm ]]; then
+    VG=$(express_group_name "$DISK")
+  fi
+  if [[ $LAYOUT == encrypted* ]]; then
+    ask_passphrase || return 1
+  fi
+  if { [ -n "$VG" ] && (( AVAILABLE > 1 )) && ! express_ask_size; } || ! express_confirm; then
+    PASSPHRASE=$OLD_PASSPHRASE
+    PASSPHRASE_KEYMAP=$OLD_KEYMAP
+    return 1
+  fi
+
+  unset PARTITIONS ROOT BOOT SWAPFILE SWAPSIZE SWAP_ENABLED
+  if ! express_run express_partition; then
+    express_cleanup
+    luks_failed "Partitioning $DISK" "$OUTPUT"
+    return 1
+  fi
+  if [ "$LAYOUT" == "standard" ]; then
+    ROOT=$(part_dev "$DISK" $MAIN_NUM)
+    SWAP_DEV=$(part_dev "$DISK" $LAST_NUM)
+  elif express_run express_storage; then
+    ROOT=${OUTPUT##*$'\n'}
+    [ -z "$VG" ] || SWAP_DEV=/dev/$VG/swap
+  else
+    express_cleanup "$(part_dev "$DISK" $MAIN_NUM)"
+    luks_failed "Setting up $DISK" "$OUTPUT"
+    return 1
+  fi
+
+  BOOT=$(part_dev "$DISK" $BOOT_NUM)
+  PARTITIONS=(
+    "$BOOT:/boot:$BOOT_FS:$(determine_mount_opts "$DISK" $BOOT_FS):$(determine_fsck_pass /boot)::$BOOT_FORCE:yes"
+    "$ROOT:/:ext4:$(determine_mount_opts "$DISK" ext4):$(determine_fsck_pass /)::-F:yes"
+  )
+  if [ -n "$SWAP_DEV" ]; then
+    PARTITIONS+=( "$SWAP_DEV:swap:swap:$(determine_mount_opts "$DISK" swap):$(determine_fsck_pass /)::-f:yes" )
     SWAP_ENABLED=1
-    S_OK=\\Z2
-    block_devices use $PARTNAME
+  else
+    SWAPFILE=/swapfile
+  fi
+  SWAPSIZE=$SWAP
+  block_devices rescan
 
-    # Make sure the rest of the installer sees the new partitions
-    sync
-    partprobe $DISK
-
-    # Now we can skip selecting a swap file (or partition), and we don't
-    # have to select partitions either if we don't want to
-    DONE_PARTITIONING=1
-    L_OK=
-    T_OK=
-    STEP=6
+  # Now we can skip selecting a swap file (or partition), and we don't
+  # have to select partitions either if we don't want to
+  DONE_PARTITIONING=1
+  S_OK=\\Z2
+  L_OK=
+  T_OK=
+  STEP=6
 }
