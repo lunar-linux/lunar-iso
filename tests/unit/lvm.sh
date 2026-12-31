@@ -461,6 +461,18 @@ family
 echo 'sn :t1' >> "$T/on"
 sed '/^sn :or/d' "$T/on" > "$T/new"; mv "$T/new" "$T/on"
 refused "a thin volume with a snapshot outside the pool" "Volume thin1 $OTHERS snap. Delete them first." thin1
+# based on a volume that is in a pool of its own: another thin pool, or a cache
+while IFS=" " read -r name uuid pool; do
+  family
+  printf "u1 %s:$GB:active:%s\n" $uuid:$name /dev/lunar/$name t9:other /dev/lunar/other >> "$T/lv"
+  printf '%s\n' "$uuid $pool:" "t9 pl:$uuid" >> "$T/on"
+  refused "delete $name" "Volume $name $OTHERS other. Delete them first." "$name"
+  lvm_remove_volume "$uuid" < /dev/null 2> /dev/null; eq "remove $name: fails" 1 $?
+  eq "remove $name: nothing done" "" "$(calls)"
+done << 'ROWS'
+thin4 t4 p2
+cached ca cp
+ROWS
 for CASE in thin1:t1 Thin2:t2 snap:sn based:t3; do
   family
   answer lunar "${CASE%:*}" yes

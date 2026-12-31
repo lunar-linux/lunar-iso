@@ -43,7 +43,7 @@ lvm_volumes()
 
 # Names of the volumes that lvremove would delete together with this one: the
 # thin volumes of a pool, the snapshots of an origin, and thin volumes based on
-# a volume outside their pool. A thin snapshot of a thin volume is independent.
+# a volume outside their pool. A thin snapshot in the same pool is independent.
 # Fails when that isn't known.
 lvm_volume_users()
 { # UUID
@@ -52,11 +52,11 @@ lvm_volume_users()
   tr -d ' ' <<< "$LIST" | LC_ALL=C sort -t: -k2,2 |
     awk -F: -v uuid="$1" '
       { name[NR] = $2; pool[NR] = $3; origin[NR] = $4 }
-      $1 == uuid { found = 1; thin = ($3 != "") }
+      $1 == uuid { found = 1; mine = $3 }
       END {
         if (uuid == "" || !found) exit 1
         for (n = 1; n <= NR; n++)
-          if (pool[n] == uuid || (origin[n] == uuid && !(thin && pool[n] != ""))) {
+          if (pool[n] == uuid || (origin[n] == uuid && !(mine != "" && pool[n] == mine))) {
             printf "%s%s", separator, name[n]
             separator = ", "
           }
@@ -265,7 +265,10 @@ lvm_remove_volume()
     return 1
   fi
   lvremove -y -S "lv_uuid=$1" || return
-  if ! LEFT=$(lvs --noheadings -o lv_uuid) || [[ $LEFT == *"$1"* ]]; then
+  if ! LEFT=$(lvs --noheadings -o lv_uuid); then
+    echo "It could not be checked whether the volume was removed." >&2
+    return 1
+  elif [[ $LEFT == *"$1"* ]]; then
     echo "The volume was not removed." >&2
     return 1
   fi
@@ -282,7 +285,10 @@ lvm_remove_group()
     return 1
   fi
   vgremove -y -S "vg_uuid=$1" || return
-  if ! LEFT=$(vgs --noheadings -o vg_uuid -S "vg_uuid=$1") || [ -n "$LEFT" ]; then
+  if ! LEFT=$(vgs --noheadings -o vg_uuid -S "vg_uuid=$1"); then
+    echo "It could not be checked whether the group was removed." >&2
+    return 1
+  elif [ -n "$LEFT" ]; then
     echo "The group was not removed." >&2
     return 1
   fi
