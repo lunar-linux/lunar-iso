@@ -16,12 +16,16 @@
 #############################################################
 
 # ask_grub2_disc - BIOS: set MBR to the disk(s) grub2 goes on, the root
-# disk or, for an md root, its member disks (comma separated)
+# disk or, for an md root, its member disks (comma separated). With / on LUKS
+# or LVM it is the disk(s) of /boot: the volume group can be on other disks too
 ask_grub2_disc()
 {
-  local DISC
+  local DISC DEV=$ROOT
 
-  DISC=$(boot_disks $ROOT)
+  if [ -n "$(storage_kind "$ROOT")" ]; then
+    DEV=$BOOT
+  fi
+  DISC=$(boot_disks "$DEV")
   MBR=$($DIALOG --title "grub2 MBR install" --menu "" 0 0 0 \
     "$DISC" "Install grub2 MBR on this device$([[ $DISC == *,* ]] && echo " (each RAID member disk)")" \
     "C"     "Change grub2 MBR install device")
@@ -140,7 +144,7 @@ install_grub2()
       ;;
   esac
 
-  if [[ -d /sys/firmware/efi ]]
+  if uefi_boot
   then
     # grab the first thing that looks like the EFI partition (maybe /boot and the EFI part
     # are separate, most other distros like to do it that way)
