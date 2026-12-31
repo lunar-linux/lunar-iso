@@ -161,7 +161,7 @@ $(ISO_STAMPS)/.stage2: stage2-toolchain
 	@cp /etc/resolv.conf $(ISO_TARGET)/etc/resolv.conf
 	@ASK_FOR_REBUILDS=n PROMPT_DELAY=0 $(ISO_SOURCE)/scripts/chroot-build bash -c 'export LANG=C LC_ALL=C; mods=($$(lsh sort_by_dependency $(STAGE2_BUILD_MODULES))); $(STAGE2_LIN_LOOP)' </dev/null
 	# Rebuild systemd again to enable cryptsetup (cyclic dependency)
-	@perl -pe -i 'if(/^systemd:cryptsetup/) { s/:off:/:on:/; }' $(ISO_TARGET)/var/state/lunar/depends
+	@perl -pi -e 'if(/^systemd:cryptsetup/) { s/:off:/:on:/; }' $(ISO_TARGET)/var/state/lunar/depends
 	@ASK_FOR_REBUILDS=n PROMPT_DELAY=0 $(ISO_SOURCE)/scripts/chroot-build bash -c 'mod=systemd; lin -c $$mod || { echo "ERROR: $$mod failed to rebuild" >&2; exit 1; }; $(STAGE2_LIN_CHECK)' </dev/null
 	@rm -f $(ISO_TARGET)/etc/resolv.conf
 	@touch $@
