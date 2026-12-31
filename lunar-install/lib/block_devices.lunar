@@ -19,7 +19,7 @@ _lsblk="lsblk
 
 block_devices()
 {
-  local N DEVICE RECORD
+  local N DEVICE RECORD MEMBER
   # superfunction to maintain, list, edit partitions and discs
   case $1 in
     init)
@@ -41,6 +41,17 @@ block_devices()
       block_devices init
       for RECORD in "${PARTITIONS[@]}"; do
         block_devices use ${RECORD%%:*}
+      done
+      for RECORD in "${RAIDARRAYS[@]}"; do
+        DEVICE=${RECORD%%:*}
+        # not started yet: raid_setup frees it after the start
+        if ! grep -qw "^$DEVICE" /proc/mdstat 2> /dev/null; then
+          block_devices add "/dev/$DEVICE:other:used"
+        fi
+        # a whole disk stays listed, also when its array runs
+        for MEMBER in $(echo "$RECORD" | cut -d: -f3,4 | tr ':,' '\t\t'); do
+          block_devices use $MEMBER
+        done
       done
       ;;
     add)
@@ -130,7 +141,7 @@ list_block_device_others()
     grep -E " (raid[0-9]+|linear|crypt)$" <<< "$LIST" | cut -d' ' -f1
     # lsblk also shows LVM's internal volumes and those of incomplete groups
     if grep -q " lvm$" <<< "$LIST"; then
-      lvs --noheadings -o lv_path -S "lv_active=active && vg_missing_pv_count=0" 2> /dev/null | tr -d ' ' | grep .
+      lvs --noheadings -o lv_path -S "lv_active=active && vg_missing_pv_count=0" 2>> "${LOG:-/dev/null}" | tr -d ' ' | grep .
     fi
   } | sort -u | while read DEVICE; do
     if ! is_storage_member $DEVICE; then

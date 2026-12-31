@@ -30,13 +30,16 @@ eq()
 # lv:     "PATH active|off MISSING" lines, MISSING disks in its group
 # trim:   disks with TRIM
 # sum:    the checksum of /proc/partitions
+# mdstat: /proc/mdstat, absent without the md driver
 reset()
 {
   local f
   for f in calls tree fstype blkid lv trim; do : > "$T/$f"; done
   echo 1 > "$T/sum"
+  rm -f "$T/mdstat"
   unset DEVICES PROC_PARTITIONS_MD5
   PARTITIONS=()
+  RAIDARRAYS=()
 }
 
 called() { local IFS=' '; echo "$*" >> "$T/calls"; }
@@ -116,6 +119,8 @@ hdparm()
 
 md5sum() { cat "$T/sum"; }
 
+grep() { command grep "${@/#\/proc\/mdstat/$T/mdstat}"; }
+
 listed()
 { # what was read, on one line
   local IFS=' '
@@ -150,7 +155,8 @@ for loc in '' C sv_SE.UTF-8 de_DE.UTF-8; do
 ROWS
 done
 unset LC_ALL
-eq "nice_size without a size" "0 MB" "$(nice_size '' 2>&1)"
+eq "nice_size without a size" "" "$(nice_size '' 2>&1)"
+eq "nice_size without an argument" "" "$(nice_size 2>&1)"
 
 # --------------------------------------------------------- plain and RAID
 reset
@@ -274,6 +280,12 @@ eq "LVM and LUKS: others" \
   "$(block_devices listall other | LC_ALL=C sort)"
 eq "LVM and LUKS: one LVM call" 1 "$(count lvs)"
 err=$(block_devices rescan 2>&1); eq "LVM and LUKS: no messages" "" "$err"
+echo 'an earlier line' > "$T/log"
+LOG=$T/log
+err=$(block_devices rescan 2>&1); eq "LVM and LUKS: no messages with a log" "" "$err"
+unset LOG
+eq "LVM and LUKS: messages of lvs are logged" \
+  $'an earlier line\n  WARNING: a warning of lvs' "$(cat "$T/log")"
 
 # --------------------------------------------------------- init and rescan
 reset
@@ -323,6 +335,56 @@ block_devices rescan
 eq "rescan: volume and LUKS in use" "" "$(block_devices list other)"
 eq "rescan: volume and LUKS listed" $'/dev/mapper/crypt0\n/dev/my-vg/my-lv' \
   "$(block_devices listall other | LC_ALL=C sort)"
+
+# ------------------------------------------------- rescan and the RAID step
+# md0: a partition, a whole disk and a spare; md1: no members yet
+reset
+cat > "$T/tree" << 'TREE'
+- /dev/sda disk
+/dev/sda /dev/sda1 part
+/dev/sda /dev/sda2 part
+/dev/sda /dev/sda11 part
+- /dev/sdb disk
+- /dev/sdc disk
+TREE
+block_devices init
+RAIDARRAYS=( "md0:1:/dev/sda1,/dev/sdb:/dev/sda2" "md1:5::" )
+want="/dev/sda:disk /dev/sda1:part:used /dev/sda2:part:used /dev/sda11:part /dev/sdb:disk:used /dev/sdc:disk"
+pending="$want /dev/md0:other:used /dev/md1:other:used"
+err=$(block_devices rescan 2>&1); eq "pending array: no messages without mdstat" "" "$err"
+block_devices rescan
+eq "pending array: no mdstat" "$pending" "$(listed)"
+# md10 is not md1
+printf 'Personalities : [raid1]\nmd10 : active raid1 sdx[1] sdy[0]\nunused devices: <none>\n' > "$T/mdstat"
+block_devices rescan
+block_devices rescan
+eq "pending array: listed once" "$pending" "$(listed)"
+# what raid_setup does when a member is removed, and after the start
+RAIDARRAYS[0]="md0:1:/dev/sda1,/dev/sdb:"
+block_devices free /dev/sda2
+eq "pending array: removed member" $'/dev/sda2\n/dev/sda11' "$(block_devices list part)"
+block_devices rescan
+eq "pending array: removed member after a rescan" $'/dev/sda2\n/dev/sda11' "$(block_devices list part)"
+block_devices free /dev/md0
+eq "pending array: free after the start" /dev/md0 "$(block_devices list other)"
+
+# md0 is started, md1 still isn't
+printf '%s\n' '/dev/sda1 /dev/md0 raid1' '/dev/sdb /dev/md0 raid1' >> "$T/tree"
+printf '%s\n' '/dev/sda1 linux_raid_member' '/dev/sdb linux_raid_member' > "$T/blkid"
+printf 'Personalities : [raid1]\nmd0 : active raid1 sdb[1] sda1[0]\nunused devices: <none>\n' > "$T/mdstat"
+want="/dev/sda:disk /dev/sda2:part /dev/sda11:part /dev/sdb:disk:used /dev/sdc:disk"
+block_devices rescan
+eq "started array" "$want /dev/md0:other /dev/md1:other:used" "$(listed)"
+PARTITIONS=( "/dev/md0:/:ext4:defaults:1::-F:yes" )
+block_devices rescan
+eq "started array, assigned" "$want /dev/md0:other:used /dev/md1:other:used" "$(listed)"
+PARTITIONS=()
+for type in crypto_LUKS LVM2_member; do
+  echo "/dev/md0 $type" >> "$T/blkid"
+  block_devices rescan
+  eq "started array, $type on it" "$want /dev/md1:other:used" "$(listed)"
+  sed '$d' "$T/blkid" > "$T/blkid.new" && mv "$T/blkid.new" "$T/blkid"
+done
 
 # ---------------------------------------------------------- mount options
 reset

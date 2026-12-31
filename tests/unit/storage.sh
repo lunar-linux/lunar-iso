@@ -280,6 +280,13 @@ unset MISSING
 eq "an incomplete group: message" \
   'Volume group lunar is incomplete, its volumes were not activated.' "$err"
 eq "an incomplete group is not activated" "" "$(grep vgchange "$T/calls")"
+# the query fails: the number of missing disks is unknown
+: > "$T/calls"
+err=$(vgs() { return 5; }; printf %s lunar123 | luks_open /dev/sda1 2>&1 > /dev/null)
+eq "the group can't be read: status" 0 $?
+eq "the group can't be read: message" \
+  'Not all volumes of volume group lunar could be activated.' "$err"
+eq "the group can't be read: not activated" "" "$(grep vgchange "$T/calls")"
 echo 'vgchange -ay' > "$T/fail"
 out=$(printf %s lunar123 | luks_open /dev/sda1 2> "$T/err"); eq "the activation fails: status" 0 $?
 eq "the activation fails: name" crypt0 "$out"

@@ -16,7 +16,8 @@
 
 nice_size()
 { # BYTES
-  local BYTES=${1:-0} TENTHS
+  local BYTES=$1 TENTHS
+  [ -n "$BYTES" ] || return 0
   # below 0.1 GB (1024^3 / 10 bytes) in MB; adding a half rounds to nearest
   if (( BYTES * 10 < 1073741824 )); then
     echo "$(( (BYTES + 524288) / 1048576 )) MB"
