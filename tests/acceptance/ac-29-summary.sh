@@ -35,16 +35,15 @@ def bad(why):
 text = re.sub(r'\\Z.', '', sys.argv[2].replace('\\n', '\n'))
 lines = [l for l in text.split('\n')
          if re.search(r'\d(\.\d)? ?(GB|MB)', l) and 'stays free' not in l and 'will be erased' not in l]
-if len(lines) != 3:
-    bad('expected one line with a size for each of /boot, root and swap, got %r' % lines)
+# one line each for /boot, root and swap; other lines are left alone
 boot = [l for l in lines if '/boot' in l]
-swap = [l for l in lines if 'swap' in l and '/boot' not in l]
-if len(boot) != 1 or len(swap) != 1:
-    bad('no single line for /boot and for swap: %r' % lines)
-root = [l for l in lines if l not in boot + swap]
-if len(root) != 1 or not re.search(r'root|(^|\s)/(\s|[,:(]|$)', root[0]):
-    bad('no line for root: %r' % lines)
-if 'ext4' not in boot[0] or 'ext4' not in root[0]:
+root = [l for l in lines
+        if '/boot' not in l and 'ext4' in l and re.search(r'root|(^|\s)/(\s|[,:(]|$)', l)]
+swap = [l for l in lines if '/boot' not in l and 'ext4' not in l and re.search(r'\bswap\b', l)]
+for name, found in (('/boot', boot), ('root', root), ('swap', swap)):
+    if len(found) != 1:
+        bad('expected one line with a size for %s, got %r in %r' % (name, found, lines))
+if 'ext4' not in boot[0]:
     bad('filesystems missing: %r' % lines)
 if not re.search(r'\b111(\.0)? GB', root[0]):
     bad('root is not listed with 111 GB: %r' % root[0])

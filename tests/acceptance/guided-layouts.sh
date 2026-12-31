@@ -87,7 +87,7 @@ t_guided() # LAYOUT bios|uefi
       fi
       t_eq "$tag: volumes" "root swap " "$(t_lvs_of lunar)"
       t_eq "$tag: free space in the group" 0 "$(t_vg_free_bytes lunar)"
-      t_size_near_1024 "$tag: the swap volume" "$(t_lv_bytes lunar/swap)"
+      t_eq "$tag: size of the swap volume" 1073741824 "$(t_lv_bytes lunar/swap)"
       root=/dev/lunar/root
       t_record swap
       t_eq "$tag: swap device" /dev/lunar/swap "$DEV"

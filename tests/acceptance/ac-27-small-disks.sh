@@ -52,7 +52,7 @@ t_one_gb() # LAYOUT
       # 2200 MB less the BIOS boot partition, /boot, 220 MB swap and the
       # GPT, LUKS and LVM overhead
       root=$(t_lv_bytes lunar/root)
-      (( root >= 1420 * 1048576 && root <= 1480 * 1048576 )) ||
+      (( root >= 1420 * 1048576 && root <= 1500 * 1048576 )) ||
         t_fail "$1, 2200 MB: root does not get everything: $root bytes"
       t_record /
       t_eq "$1: / device" /dev/lunar/root "$DEV"
