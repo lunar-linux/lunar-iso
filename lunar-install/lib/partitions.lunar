@@ -182,7 +182,7 @@ partition_close_disk()
 
 partition_discs()
 {
-  local DISC PROG QUESTION STATUS
+  local DISC PROG QUESTION OUTPUT STATUS
   EXPRESS="Create basic partition table and select target filesystems automatically"
   CFDISK="Curses based disk partition table manipulator"
   FDISK="Partition table manipulator"
@@ -196,6 +196,12 @@ partition_discs()
           "cfdisk"  "$CFDISK"                          \
           "fdisk"   "$FDISK"                           \
           "parted"  "$PARTED"` && [ -n "$PROG" ] || return
+
+  # it would refuse only after the disk is closed
+  if [ "$PROG" == "express_mkpart" ] && ! OUTPUT=$(DISK=$DISC; express_check_disk); then
+    msgbox "$OUTPUT"
+    return
+  fi
 
   QUESTION=$(partition_use_question "$DISC")
   if [ -n "$QUESTION" ]; then

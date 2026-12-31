@@ -39,7 +39,7 @@ eq()
 reset()
 {
   local f
-  for f in users vg pv lv close gone calls shown answers log; do : > "$T/$f"; done
+  for f in users vg pv lv close gone refuse calls shown answers log; do : > "$T/$f"; done
   for f in sda1 sda2 sda3 sdb1 crypt0 root; do : > "$T/$f"; done
   STEP=3 S_OK=$RED L_OK=$RED T_OK=$RED P_OK= DONE_PARTITIONING= CONFIRM=on
   PASSPHRASE= PASSPHRASE_KEYMAP= KEYMAP= C_OK=
@@ -96,6 +96,12 @@ localectl() { [ "$1" != list-keymaps ] || printf '%s\n' defkeymap sv-latin1 us; 
 for tool in cfdisk fdisk parted; do
   eval "$tool() { called $tool \"\$@\" \"\${#PARTITIONS[@]}\"; }"
 done
+# refuse: why the disk can't be erased, or empty
+express_check_disk()
+{
+  eq "the check gets the disk" /dev/sda "$DISK" >&2
+  [ ! -s "$T/refuse" ] || { cat "$T/refuse"; return 1; }
+}
 express_mkpart()
 {
   called express_mkpart "$@" "${#PARTITIONS[@]}"
@@ -243,6 +249,30 @@ for REPLIES in - '/dev/sda|-' '/dev/sda|cfdisk|-'; do
   eq "Cancel <$REPLIES>: nothing done" "" "$(calls)"
   eq "Cancel <$REPLIES>: nothing changed" "$BEFORE" "$(selection) $(state)"
 done
+
+# ----------------------------------------------------- can't be erased
+for CONFIRM_IS in on off; do
+  W="can't be erased, CONFIRM=$CONFIRM_IS"
+  reset
+  encrypted
+  selected
+  CONFIRM=$CONFIRM_IS
+  echo "/dev/sda can't be erased: it is mounted." > "$T/refuse"
+  BEFORE="$(selection) $(state)"
+  answer /dev/sda express_mkpart
+  partition_discs
+  answers_used "$W"
+  eq "$W: no question" "" "$(yesnos)"
+  eq "$W: message" "msgbox: /dev/sda can't be erased: it is mounted." "$(messages)"
+  eq "$W: nothing done" "" "$(calls)"
+  eq "$W: nothing changed" "$BEFORE" "$(selection) $(state)"
+done
+# the rest of such a disk can still be partitioned
+reset
+echo mounted > "$T/refuse"
+answer /dev/sda cfdisk yes
+partition_discs
+eq "cfdisk on a disk with something mounted" "cfdisk /dev/sda 0|" "$(calls | grep ^cfdisk)|$(messages)"
 
 # ------------------------------------------------------------- the old tools
 ACTIVATE='vgchange -ay -S vg_uuid=u1'
