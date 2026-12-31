@@ -139,19 +139,59 @@ express_name_arrays()
 {
   local ARRAY
   for ARRAY in $(express_arrays); do
-    echo "$DISK is used by RAID array ${ARRAY#/dev/}. Stop it in a shell first (mdadm --stop $ARRAY)." >&2
+    echo "$DISK is used by RAID array ${ARRAY#/dev/}. Stop it in a shell first (mdadm --stop $ARRAY)."
   done
 }
 
 
-# Close what is on DISK. An array that was there before the run is the user's,
-# and one with a member on another disk is not only about DISK: these stay.
+# Fails when DISK can't be erased, and prints why. The live system can run from
+# it, and after step T the new system stays mounted.
+express_check_disk()
+{
+  local LINE VG LV LIST IN_USE POINT NAME TYPE
+  if ! LIST=$(lsblk -rnpo NAME,TYPE,MOUNTPOINTS "$DISK" 2>> "$LOG"); then
+    echo "The devices on $DISK could not be read. The full output is in $LOG."
+    return 1
+  fi
+  # a group is closed as a whole, also its volumes on other disks
+  for LINE in $(storage_users "$DISK" 2>> "$LOG"); do
+    VG=$(lvm_group_of "${LINE% *}")
+    [ -n "$VG" ] || continue
+    for LV in $(lvs --noheadings -o lv_path -S "vg_uuid=$VG && lv_active=active" 2>> "$LOG" | tr -d ' '); do
+      LIST+=$'\n'$(lsblk -rnpo NAME,TYPE,MOUNTPOINTS "$LV" 2>> "$LOG")
+    done
+  done
+  # Several mount points of a device are separated by \x0a. The deepest one is
+  # named, since those above it can't be unmounted before; swap only without any.
+  IN_USE=$(awk '{ n = split($3, points, /\\x0a/)
+                  for (i = 1; i <= n; i++) print points[i], $1, $2 }' <<< "$LIST" | LC_ALL=C sort -r)
+  IN_USE=$(grep -m1 '^/' <<< "$IN_USE" || grep -m1 -F '[SWAP]' <<< "$IN_USE")
+  if [ -n "$IN_USE" ]; then
+    IFS=' ' read -r POINT NAME TYPE <<< "$IN_USE"
+    [ "$TYPE" != "lvm" ] || NAME=$(lvm_device_name "$NAME")
+    if [ "$POINT" == "[SWAP]" ]; then
+      echo "$DISK can't be erased: $NAME is used as swap. Turn it off first (swapoff $NAME)."
+    else
+      echo "$DISK can't be erased: $NAME is mounted on $(printf %b "$POINT"). Unmount it first."
+    fi
+    return 1
+  fi
+  LIST=$(express_name_arrays 2>> "$LOG")
+  [ -n "$LIST" ] || return 0
+  echo "$LIST"
+  return 1
+}
+
+
+# Close what is on DISK. An array here came back during the run, see
+# express_check_disk; one with a member on another disk is not only about DISK
+# and stays.
 express_close()
 {
   local ARRAY STATUS=0
   storage_close_disk "$DISK" || STATUS=1
   for ARRAY in $(express_arrays); do
-    if ! grep -qxF -- "$ARRAY" <<< "$OLD_ARRAYS" && express_only_on_disk "$ARRAY" "$DISK"; then
+    if express_only_on_disk "$ARRAY" "$DISK"; then
       mdadm --stop "$ARRAY" >&2 || STATUS=1
     fi
   done
@@ -162,7 +202,7 @@ express_close()
 # An old signature can be back at the same place, and udev may already have
 # started the volume group or RAID array it belongs to.
 express_wipe()
-{ # PARTITION
+{ # DEV
   local N
   for N in 1 2 3; do
     ! wipefs -a "$1" || return 0
@@ -183,16 +223,14 @@ express_partition()
   # parted has its own name for it
   [ "$TYPE" != "vfat" ] || TYPE=fat32
 
-  # parted doesn't notice an array with the whole disk as a member
-  if [ -n "$OLD_ARRAYS" ]; then
-    express_name_arrays
-    return 1
-  fi
   storage_close_disk "$DISK" || return 1
   # a partition in use fails here, before the partition table is touched
   for PART in $(storage_users "$DISK" | awk '$2 == "part" { print $1 }'); do
     [[ $PART != "$DISK"* ]] || express_wipe "$PART" || return 1
   done
+  # mklabel leaves RAID metadata at the end of the disk, which would claim the
+  # whole disk again
+  express_wipe "$DISK" || return 1
   parted "$DISK" --script "mklabel gpt" || return 1
   if [ -n "$BIOS" ]; then
     parted "$DISK" --script "mkpart primary fat32 0 $START" &&
@@ -265,18 +303,16 @@ express_run()
 # close and clear what was made, so that it isn't in the way of another attempt
 express_cleanup()
 { # [PARTITION]
-  # nothing was made then, and what is on the user's array can stay open
-  [ -n "$OLD_ARRAYS" ] || express_close >> "$LOG" 2>&1
+  express_close >> "$LOG" 2>&1
   [ -z "$1" ] || wipefs -a "$1" >> "$LOG" 2>&1
-  block_devices rescan
 }
 
 
 # The selection is gone, so the steps after partitioning are locked as they are
 # at the start: step T without a target would install into the live system.
 express_failed()
-{ # WHAT [PARTITION]
-  express_cleanup "$2"
+{ # WHAT
+  block_devices rescan
   unset DONE_PARTITIONING
   S_OK=\\Z1
   L_OK=\\Z1
@@ -289,9 +325,14 @@ express_failed()
 express_mkpart()
 { # DISK
   local DISK=$1 LAYOUT DISK_BYTES DISK_MB SWAP AVAILABLE ROOT_GB VG=''
-  local BIOS='' BOOT_FS=vfat BOOT_FORCE=-F32 BOOT_NUM=1 MAIN_NUM LAST_NUM OUTPUT SWAP_DEV='' OLD_ARRAYS
+  local BIOS='' BOOT_FS=vfat BOOT_FORCE=-F32 BOOT_NUM=1 MAIN_NUM LAST_NUM OUTPUT SWAP_DEV=''
   local OLD_PASSPHRASE=$PASSPHRASE OLD_KEYMAP=$PASSPHRASE_KEYMAP
   [ -n "$DISK" ] || return 1
+
+  if ! express_run express_check_disk; then
+    msgbox "$OUTPUT"
+    return 1
+  fi
 
   LAYOUT=$($DIALOG --title "Disk layout for $DISK" --default-item "standard" --menu "" 0 0 0 \
     "standard"      "Plain partitions" \
@@ -335,9 +376,14 @@ express_mkpart()
     return 1
   fi
 
-  OLD_ARRAYS=$(express_arrays 2>> "$LOG")
   unset PARTITIONS ROOT BOOT SWAPFILE SWAPSIZE SWAP_ENABLED
+  # again, before anything is closed or wiped: the questions can take a while
+  if ! express_run express_check_disk; then
+    express_failed "Partitioning $DISK"
+    return 1
+  fi
   if ! express_run express_partition; then
+    express_cleanup
     express_failed "Partitioning $DISK"
     return 1
   fi
@@ -348,7 +394,8 @@ express_mkpart()
     ROOT=${OUTPUT##*$'\n'}
     [ -z "$VG" ] || SWAP_DEV=/dev/$VG/swap
   else
-    express_failed "Setting up $DISK" "$(part_dev "$DISK" $MAIN_NUM)"
+    express_cleanup "$(part_dev "$DISK" $MAIN_NUM)"
+    express_failed "Setting up $DISK"
     return 1
   fi
 
