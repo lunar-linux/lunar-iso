@@ -138,7 +138,15 @@ set_type()
   mv "$T/new" "$T/blkid"
 }
 
-wipefs() { called wipefs "$@" && set_type "$2"; }
+# -n only reads: the types in $T/signatures, or what blkid says
+wipefs()
+{
+  if [ "$1" = -n ]; then
+    cat "$T/signatures" 2> /dev/null || blkid "${*: -1}"
+    return 0
+  fi
+  called wipefs "$@" && set_type "$2"
+}
 
 cryptsetup()
 {
@@ -576,6 +584,20 @@ while IFS= read -r -u 3 text; do
   [ -z "${text// /}" ] || no_secret "special unlock [$text]" "$text"
 done 3< "$T/special"
 
+# content that blkid doesn't name, or only as LUKS; "locked" is still up to blkid
+for CASE in ':vfat ext4:vfat filesystem' 'crypto_LUKS:crypto_LUKS ext4:ext4 filesystem'; do
+  IFS=: read -r TYPE SIGNATURES WHAT <<< "$CASE"
+  one_disk "$TYPE"
+  tr ' ' '\n' <<< "$SIGNATURES" > "$T/signatures"
+  if [ -n "$TYPE" ]; then script /dev/sda1 Encrypt no cancel; else script /dev/sda1 no cancel; fi
+  luks_setup
+  ARTICLE=a; [[ $WHAT != ext4* ]] || ARTICLE=an
+  eq "signatures $SIGNATURES" "yesno: /dev/sda1 contains $ARTICLE $WHAT. Encrypting erases everything on it. Continue? $FORGET" \
+    "$(command grep yesno "$T/dialogs")"
+  eq "signatures $SIGNATURES: nothing changed" "" "$(changes)"
+done
+rm -f "$T/signatures"
+
 # ----------------------------------------------------------- open devices
 opened()
 {
@@ -639,6 +661,10 @@ for record in md0:1:/dev/mapper/crypt0: md0:1:/dev/sda2,/dev/mapper/crypt0: md0:
   RAIDARRAYS=( md1:1:/dev/mapper/crypt00: "$record" )
   refused "pending array [$record]" 'crypt0 is used by RAID array md0. Remove it there first.'
 done
+opened
+echo '/dev/mapper/crypt0 /dev/md0 raid1' >> "$T/tree"
+RAIDARRAYS=( md0:1:/dev/mapper/crypt0: )
+refused "started array" 'crypt0 is used by RAID array md0, which is started. Stop it in a shell first (mdadm --stop /dev/md0).'
 opened
 RAIDARRAYS=( md0:1:/dev/mapper/crypt00: md1:1:: )
 script /dev/sda1 Close cancel

@@ -134,6 +134,9 @@ luks_device_use()
   done
   if [ -n "$SELECTED" ]; then
     echo "selected in step M${MNT:+ ($MNT)}. Unassign it there first."
+  elif [ -n "$ARRAY" ] && storage_users "$1" | grep -q "^/dev/$ARRAY "; then
+    # step W can't change it any more
+    echo "used by RAID array $ARRAY, which is started. Stop it in a shell first (mdadm --stop /dev/$ARRAY)."
   elif [ -n "$ARRAY" ]; then
     echo "used by RAID array $ARRAY. Remove it there first."
   fi
@@ -191,7 +194,7 @@ luks_list_devices()
 luks_encrypt()
 { # DEV
   local TYPE ARTICLE=a QUESTION OUTPUT STATUS
-  TYPE=$(blkid -p -s TYPE -o value "$1" 2> /dev/null)
+  TYPE=$(storage_content "$1" 2> /dev/null)
   case $TYPE in
     "")
       QUESTION="Encrypting erases everything on $1. Continue?"
