@@ -119,14 +119,14 @@ If you install now, the new system will not boot. Go back to step M (filesystems
               mkdir -p $TARGET$MOUNTPOINT &>> $LOG
             fi
             # the options the fstab line gets, such as noatime and discard
+            MNTOPTARGS=()
             if [ "$MNT_OPTS" != "defaults" ]; then
-              MNTOPTARGS="-o $MNT_OPTS"
-            else
-              MNTOPTARGS=""
+              # an array: the installer's IFS has no space
+              MNTOPTARGS=( -o "$MNT_OPTS" )
             fi
             infobox "Mounting $PART as $FSYS" 30
             LABEL=$(fstab_style $PART $FSYS $MOUNTPOINT)
-            if OUTPUT=$(mount -n $PART $TARGET$MOUNTPOINT -t $FSYS $MNTOPTARGS 2>&1); then
+            if OUTPUT=$(mount -n $PART $TARGET$MOUNTPOINT -t $FSYS "${MNTOPTARGS[@]}" 2>&1); then
               [ -z "$OUTPUT" ] || echo "$OUTPUT" >> $LOG
               FSTAB="$FSTAB\n$LABEL\t$MOUNTPOINT\t$FSYS\t$MNT_OPTS\t0 $FSCK_PASS"
               if [ "$FSYS" == "swap" ]; then
