@@ -47,15 +47,20 @@ Nothing has been installed. Change the partitions (step P) or the filesystems an
 
 transfer()
 {
-  local PROBLEM OUTPUT
+  local PROBLEM OUTPUT CONFIG_PROBLEMS
   PROBLEM=$(boot_fs_problem)
   if [ -n "$PROBLEM" ]; then
     msgbox "$PROBLEM
 
 If you install now, the new system will not boot. Go back to step M (filesystems and mount points) to change the partitions, or to step L to pick another boot loader."
-    if ! confirm "The new system will not boot from these partitions. Install anyway?" "--defaultno"; then
+    # not confirm(): it answers No by itself with confirmations switched off
+    if ! $DIALOG --defaultno --yesno "The new system will not boot from these partitions. Install anyway?" 9 60; then
       return
     fi
+  fi
+  PROBLEM=$(swap_problem)
+  if [ -n "$PROBLEM" ] && ! $DIALOG --defaultno --yesno "$PROBLEM" 9 60; then
+    return
   fi
   msgbox "You should now be ready to install Lunar Linux to your system. Lunar Linux will now create filesystems if needed, make a swapfile if it was selected, and install all Lunar Linux packages to the newly setup system. Make sure you are done with partitioning and filesystem selection."
   if confirm "Are you ready to install lunar?" ;  then
@@ -152,6 +157,7 @@ If you install now, the new system will not boot. Go back to step M (filesystems
 
     # calculate the total so we can display progress
     NUM=$(target_progress_steps)
+    CONFIG_PROBLEMS=$(mktemp)
 
     cd $TARGET
 
@@ -176,36 +182,8 @@ If you install now, the new system will not boot. Go back to step M (filesystems
         make_lilo_conf
         make_grub_conf
 
-        # Tell dracut to auto enable md devices, when the user put one of
-        # the selected partitions (step M) on an md device; arrays that
-        # merely exist on other disks don't count
-        MD_TARGET=
-        for P in "${PARTITIONS[@]}"; do
-          case ${P%%:*} in
-            /dev/md*) MD_TARGET=1 ;;
-          esac
-        done
-        if [ -n "$MD_TARGET" ] && [ -e /proc/mdstat ]; then
-          if grep -Eq '^md[0-9]+' /proc/mdstat; then
-            mdadm --detail --scan > $TARGET/etc/mdadm.conf
-            # rd.md.uuid for each array: the initramfs then waits for them
-            # and, when a member is missing, starts them degraded once the
-            # wait times out. dracut adds these itself (hostonly_cmdline),
-            # but not when it runs in a chroot, as here; without them a
-            # degraded root array is never started (root=/dev/md0 from
-            # grub exists while the array is still inactive)
-            MD_UUIDS=$(sed -n 's/.* UUID=\([0-9a-f:]*\).*/rd.md.uuid=\1/p' $TARGET/etc/mdadm.conf | xargs)
-            cat <<EOF> $TARGET/etc/dracut.conf.d/02-raid.conf
-# Enable software raid automatically using dracut.
-# --  AUTO-GENERATED FILE DO NOT MODIFY --
-kernel_cmdline+=" rd.auto=1 $MD_UUIDS "
-mdadmconf="yes"
-# mdadm doesn't load the md driver itself: without it udev can't assemble
-# the arrays and the initramfs waits for the root device forever
-force_drivers+=" md_mod "
-EOF
-          fi
-        fi
+        # to a file: variables set in here are lost
+        storage_write_config | tee "$CONFIG_PROBLEMS"
 
         target_enable_by_use
       ) &>> $LOG
@@ -213,6 +191,15 @@ EOF
     ) | $DIALOG --title " Installing Lunar Linux " --gauge "" 10 70 0
 
     cd /
+
+    if [ -s "$CONFIG_PROBLEMS" ]; then
+      msgbox "The boot configuration of the new system is incomplete, so it may not boot:
+
+$(cat "$CONFIG_PROBLEMS")
+
+Installation will continue. The full output is in $LOG."
+    fi
+    rm -f "$CONFIG_PROBLEMS"
 
     if (( STEP == 7 )); then
       (( STEP++ ))
