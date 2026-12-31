@@ -103,10 +103,12 @@ lvm_name_problem()
 }
 
 
-# the volume group DEV belongs to, or nothing
+# UUID of the volume group DEV belongs to, or nothing; with vg_name as FIELD
+# its name. Two groups can share a name and LVM refuses that name then, so
+# select a group with -S "vg_uuid=UUID".
 lvm_group_of()
-{ # DEV
-  pvs --noheadings -o vg_name "$1" 2> /dev/null | tr -d ' '
+{ # DEV [FIELD]
+  pvs --noheadings -o "${2:-vg_uuid}" "$1" 2> /dev/null | tr -d ' '
 }
 
 
@@ -118,9 +120,11 @@ luks_format()
 }
 
 
+# Also activates a complete volume group on DEV. When that fails, or the group
+# is incomplete, a line on stderr says so and the open still succeeds.
 luks_open()
 { # DEV, passphrase on stdin
-  local N=0 VG
+  local N=0 VG NAME
   [ -n "$1" ] || return 1
   while dmsetup info "crypt$N" > /dev/null 2>&1; do
     (( N++ ))
@@ -129,9 +133,13 @@ luks_open()
   udevadm settle > /dev/null 2>&1
   # nothing else activates a group on it; an incomplete one stays off
   VG=$(lvm_group_of "/dev/mapper/crypt$N")
-  if [ -n "$VG" ] &&
-     [ "$(vgs --noheadings -o vg_missing_pv_count "$VG" 2> /dev/null | tr -d ' ')" == "0" ]; then
-    vgchange -ay "$VG" >&2
+  if [ -n "$VG" ]; then
+    NAME=$(lvm_group_of "/dev/mapper/crypt$N" vg_name)
+    if [ "$(vgs --noheadings -o vg_missing_pv_count -S "vg_uuid=$VG" 2> /dev/null | tr -d ' ')" != "0" ]; then
+      echo "Volume group $NAME is incomplete, its volumes were not activated." >&2
+    elif ! vgchange -ay -S "vg_uuid=$VG" >&2; then
+      echo "Not all volumes of volume group $NAME could be activated." >&2
+    fi
   fi
   echo "crypt$N"
 }
@@ -169,21 +177,30 @@ storage_users()
 }
 
 
+# After a failure the rest stays closed, also volumes on other disks: the
+# caller must rescan and activate the complete groups again.
 storage_close_disk()
 { # DISK
-  local IFS=$'\t\n' LINE NAME VG LV USERS STATUS=0
+  local IFS=$'\t\n' LINE NAME VG LVS LV USERS STATUS=0
+  # groups dealt with here or by a caller: a group can have a disk on one of
+  # its own volumes
+  local CLOSING_VGS=$CLOSING_VGS
   [ -n "$1" ] || return 1
   USERS=$(storage_users "$1")
   [ -n "$USERS" ] || return 1
   for LINE in $USERS; do
     NAME=${LINE% *}
     VG=$(lvm_group_of "$NAME")
-    if [ -n "$VG" ]; then
+    if [ -n "$VG" ] && [[ " $CLOSING_VGS " != *" $VG "* ]]; then
+      CLOSING_VGS+=" $VG"
+      LVS=$(lvs --noheadings -o lv_path -S "vg_uuid=$VG && lv_active=active" | tr -d ' ')
       # its volumes can be on another disk, with LUKS on them
-      for LV in $(lvs --noheadings -o lv_path -S lv_active=active "$VG" | tr -d ' '); do
+      for LV in $LVS; do
         storage_close_disk "$LV" || STATUS=1
       done
-      vgchange -an "$VG" >&2 || STATUS=1
+      if [ -n "$LVS" ]; then
+        vgchange -an -S "vg_uuid=$VG" >&2 || STATUS=1
+      fi
     fi
     # LUKS on a volume may have been closed with its group
     if [ "${LINE##* }" == "crypt" ] && dmsetup info "${NAME##*/}" > /dev/null 2>&1; then

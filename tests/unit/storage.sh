@@ -22,8 +22,8 @@ eq()
 
 # ---------------------------------------------------------------- the model
 # tree:   "PARENT NAME TYPE" lines, NAME sits on PARENT
-# pv:     "DEV GROUP" lines
-# lv:     "GROUP PATH active|off" lines
+# pv:     "DEV UUID NAME" lines, UUID and NAME of the group on DEV
+# lv:     "UUID PATH active|off" lines
 # dm:     open device-mapper names that are not in the tree
 # fail:   a command line starting with this text fails
 # status: what "cryptsetup status" prints
@@ -90,20 +90,42 @@ lsblk()
   walk $dir "$dev"
 }
 
-pvs() { awk -v d="${*: -1}" '$1 == d { print "  " $2; f = 1 } END { exit !f }' "$T/pv"; }
-lvs() { awk -v g="${*: -1}" '$1 == g && $3 == "active" { print "  " $2 }' "$T/lv"; }
-vgs() { echo "  ${MISSING:-0}"; }
+pvs()
+{
+  local f=2
+  [[ $* != *vg_name* ]] || f=3
+  awk -v d="${*: -1}" -v f=$f '$1 == d { print "  " $f; ok = 1 } END { exit !ok }' "$T/pv"
+}
+
+# the group in "-S vg_uuid=UUID"; a name is refused, two groups can share it
+selected()
+{
+  local sel=${*: -1}
+  [[ $* == *-S* && $sel == vg_uuid=?* ]] || { echo "no group UUID in: $*" >&2; return 1; }
+  sel=${sel#vg_uuid=}
+  echo "${sel%% *}"
+}
+
+lvs()
+{
+  local id
+  id=$(selected "$@") || return 5
+  awk -v g="$id" '$1 == g && $3 == "active" { print "  " $2 }' "$T/lv"
+}
+
+vgs() { selected "$@" > /dev/null || return 5; echo "  ${MISSING:-0}"; }
 
 vgchange()
 {
-  local lv
+  local lv id
+  id=$(selected "$@") || return 5
   called vgchange "$@" || return
   [ "$1" = -an ] || return 0
-  for lv in $(lvs "$2" | tr -d ' '); do
+  for lv in $(lvs -S "vg_uuid=$id" | tr -d ' '); do
     ! has_children "$(node_of "$lv")" || { echo "$lv is in use" >&2; return 5; }
   done
-  for lv in $(lvs "$2" | tr -d ' '); do forget "$(node_of "$lv")"; done
-  awk -v g="$2" '{ if ($1 == g) $3 = "off"; print }' "$T/lv" > "$T/new"
+  for lv in $(lvs -S "vg_uuid=$id" | tr -d ' '); do forget "$(node_of "$lv")"; done
+  awk -v g="$id" '{ if ($1 == g) $3 = "off"; print }' "$T/lv" > "$T/new"
   mv "$T/new" "$T/lv"
 }
 
@@ -248,14 +270,25 @@ eq "wrong passphrase: no name" "" "$out"
 
 # a group on the opened device
 reset
-echo '/dev/mapper/crypt0 lunar' > "$T/pv"
+echo '/dev/mapper/crypt0 u1 lunar' > "$T/pv"
 printf %s lunar123 | luks_open /dev/sda1 > /dev/null 2>&1
-eq "the group is activated" 'vgchange -ay lunar' "$(tail -n 1 "$T/calls")"
+eq "the group is activated" 'vgchange -ay -S vg_uuid=u1' "$(tail -n 1 "$T/calls")"
 : > "$T/calls"
 MISSING=1
-printf %s lunar123 | luks_open /dev/sda1 > /dev/null 2>&1; eq "open below an incomplete group" 0 $?
+err=$(printf %s lunar123 | luks_open /dev/sda1 2>&1 > /dev/null); eq "open below an incomplete group" 0 $?
 unset MISSING
+eq "an incomplete group: message" \
+  'Volume group lunar is incomplete, its volumes were not activated.' "$err"
 eq "an incomplete group is not activated" "" "$(grep vgchange "$T/calls")"
+echo 'vgchange -ay' > "$T/fail"
+out=$(printf %s lunar123 | luks_open /dev/sda1 2> "$T/err"); eq "the activation fails: status" 0 $?
+eq "the activation fails: name" crypt0 "$out"
+eq "the activation fails: message" \
+  $'simulated failure of vgchange\nNot all volumes of volume group lunar could be activated.' \
+  "$(cat "$T/err")"
+eq "UUID of the group on a device" u1 "$(lvm_group_of /dev/mapper/crypt0)"
+eq "name of the group on a device" lunar "$(lvm_group_of /dev/mapper/crypt0 vg_name)"
+eq "no group on a device" "" "$(lvm_group_of /dev/sda1)"
 
 reset
 luks_close crypt0; eq "luks_close" 0 $?
@@ -307,10 +340,10 @@ cat > "$T/tree" << 'TREE'
 /dev/mapper/crypt0 /dev/mapper/lunar-root lvm
 /dev/mapper/crypt0 /dev/mapper/lunar-home lvm
 TREE
-echo '/dev/mapper/crypt0 lunar' > "$T/pv"
-printf 'lunar /dev/lunar/root active\nlunar /dev/lunar/home active\nlunar /dev/lunar/off off\n' > "$T/lv"
+echo '/dev/mapper/crypt0 u1 lunar' > "$T/pv"
+printf 'u1 /dev/lunar/root active\nu1 /dev/lunar/home active\nu1 /dev/lunar/off off\n' > "$T/lv"
 storage_close_disk /dev/sda 2> /dev/null; eq "LVM on LUKS" 0 $?
-eq "LVM on LUKS: order" $'vgchange -an lunar\ncryptsetup close crypt0' "$(calls)"
+eq "LVM on LUKS: order" $'vgchange -an -S vg_uuid=u1\ncryptsetup close crypt0' "$(calls)"
 
 # LUKS on a volume on LUKS, names with hyphens
 reset
@@ -320,11 +353,11 @@ cat > "$T/tree" << 'TREE'
 /dev/mapper/crypt0 /dev/mapper/my--vg-my--lv lvm
 /dev/mapper/my--vg-my--lv /dev/mapper/crypt1 crypt
 TREE
-echo '/dev/mapper/crypt0 my-vg' > "$T/pv"
-echo 'my-vg /dev/my-vg/my-lv active' > "$T/lv"
+echo '/dev/mapper/crypt0 u1 my-vg' > "$T/pv"
+echo 'u1 /dev/my-vg/my-lv active' > "$T/lv"
 storage_close_disk /dev/sda 2> /dev/null; eq "LUKS on LVM on LUKS" 0 $?
 eq "LUKS on LVM on LUKS: order" \
-  $'cryptsetup close crypt1\nvgchange -an my-vg\ncryptsetup close crypt0' "$(calls)"
+  $'cryptsetup close crypt1\nvgchange -an -S vg_uuid=u1\ncryptsetup close crypt0' "$(calls)"
 
 # md on two partitions of the disk; the array itself stays
 reset
@@ -336,10 +369,10 @@ cat > "$T/tree" << 'TREE'
 /dev/md0 /dev/mapper/crypt0 crypt
 /dev/mapper/crypt0 /dev/mapper/lunar-root lvm
 TREE
-echo '/dev/mapper/crypt0 lunar' > "$T/pv"
-echo 'lunar /dev/lunar/root active' > "$T/lv"
+echo '/dev/mapper/crypt0 u1 lunar' > "$T/pv"
+echo 'u1 /dev/lunar/root active' > "$T/lv"
 storage_close_disk /dev/sda 2> /dev/null; eq "on RAID" 0 $?
-eq "on RAID: order" $'vgchange -an lunar\ncryptsetup close crypt0' "$(calls)"
+eq "on RAID: order" $'vgchange -an -S vg_uuid=u1\ncryptsetup close crypt0' "$(calls)"
 
 # a group that also spans sdb, with LUKS on a volume that is wholly on sdb;
 # crypt0 is closed with the group, before its own turn comes
@@ -355,10 +388,77 @@ cat > "$T/tree" << 'TREE'
 /dev/sdb /dev/sdb9 part
 /dev/sdb9 /dev/mapper/crypt7 crypt
 TREE
-printf '/dev/sda1 data\n/dev/sda2 data\n/dev/sdb data\n' > "$T/pv"
-printf 'data /dev/data/a active\ndata /dev/data/b active\ndata /dev/data/c active\n' > "$T/lv"
+printf '/dev/sda1 u1 data\n/dev/sda2 u1 data\n/dev/sdb u1 data\n' > "$T/pv"
+printf 'u1 /dev/data/a active\nu1 /dev/data/b active\nu1 /dev/data/c active\n' > "$T/lv"
 storage_close_disk /dev/sda 2> /dev/null; eq "group over two disks" 0 $?
 eq "group over two disks: only crypt7 stays" /dev/mapper/crypt7 "$(left)"
+
+# one group over two LUKS devices of the disk: deactivated once, before both
+reset
+cat > "$T/tree" << 'TREE'
+/dev/sda /dev/sda1 part
+/dev/sda /dev/sda2 part
+/dev/sda1 /dev/mapper/crypt0 crypt
+/dev/sda2 /dev/mapper/crypt1 crypt
+/dev/mapper/crypt0 /dev/mapper/lunar-root lvm
+/dev/mapper/crypt1 /dev/mapper/lunar-root lvm
+/dev/mapper/crypt1 /dev/mapper/lunar-home lvm
+TREE
+printf '/dev/mapper/crypt0 u1 lunar\n/dev/mapper/crypt1 u1 lunar\n' > "$T/pv"
+printf 'u1 /dev/lunar/root active\nu1 /dev/lunar/home active\n' > "$T/lv"
+storage_close_disk /dev/sda 2> /dev/null; eq "group over two LUKS devices" 0 $?
+eq "group over two LUKS devices: order" \
+  $'vgchange -an -S vg_uuid=u1\ncryptsetup close crypt1\ncryptsetup close crypt0' "$(calls)"
+
+# a group without active volumes is left alone
+reset
+printf '%s\n' '/dev/sda /dev/sda1 part' '/dev/sda1 /dev/mapper/crypt0 crypt' > "$T/tree"
+echo '/dev/mapper/crypt0 u1 lunar' > "$T/pv"
+echo 'u1 /dev/lunar/root off' > "$T/lv"
+storage_close_disk /dev/sda 2> /dev/null; eq "inactive group" 0 $?
+eq "inactive group: commands" 'cryptsetup close crypt0' "$(calls)"
+
+# two groups called lunar; root of the one on sdb could not be activated
+for disk in sda sdb; do
+  reset
+  cat > "$T/tree" << 'TREE'
+/dev/sda /dev/sda1 part
+/dev/sda1 /dev/mapper/crypt0 crypt
+/dev/mapper/crypt0 /dev/mapper/lunar-root lvm
+/dev/sdb /dev/sdb1 part
+/dev/sdb1 /dev/mapper/crypt1 crypt
+/dev/mapper/crypt1 /dev/mapper/lunar-home lvm
+TREE
+  printf '/dev/mapper/crypt0 u1 lunar\n/dev/mapper/crypt1 u2 lunar\n' > "$T/pv"
+  printf 'u1 /dev/lunar/root active\nu2 /dev/lunar/root off\nu2 /dev/lunar/home active\n' > "$T/lv"
+  storage_close_disk /dev/$disk 2> /dev/null; eq "two groups called lunar, $disk" 0 $?
+  if [ $disk = sda ]; then
+    eq "two groups called lunar, sda: commands" \
+      $'vgchange -an -S vg_uuid=u1\ncryptsetup close crypt0' "$(calls)"
+    eq "two groups called lunar, sda: what is left" \
+      $'/dev/mapper/crypt1\n/dev/mapper/lunar-home' "$(left)"
+  else
+    eq "two groups called lunar, sdb: commands" \
+      $'vgchange -an -S vg_uuid=u2\ncryptsetup close crypt1' "$(calls)"
+    eq "two groups called lunar, sdb: what is left" \
+      $'/dev/mapper/crypt0\n/dev/mapper/lunar-root' "$(left)"
+  fi
+done
+
+# a group with a disk on one of its own volumes, and a volume on that disk:
+# it ends (FUNCNEST stops it if not) and doesn't pass for closed
+reset
+cat > "$T/tree" << 'TREE'
+/dev/sda /dev/sda1 part
+/dev/sda1 /dev/mapper/lunar-home lvm
+/dev/mapper/lunar-home /dev/mapper/crypt1 crypt
+/dev/mapper/crypt1 /dev/mapper/lunar-root lvm
+TREE
+printf '/dev/sda1 u1 lunar\n/dev/mapper/crypt1 u1 lunar\n' > "$T/pv"
+printf 'u1 /dev/lunar/home active\nu1 /dev/lunar/root active\n' > "$T/lv"
+err=$(FUNCNEST=30; storage_close_disk /dev/sda 2>&1); eq "group on itself" 1 $?
+eq "group on itself: no endless recursion" "" "$(grep -i 'nesting' <<< "$err")"
+eq "group on itself: deactivated once" 1 "$(grep -c '^vgchange -an' "$T/calls")"
 
 # one of two is in use: the other is closed all the same
 reset
