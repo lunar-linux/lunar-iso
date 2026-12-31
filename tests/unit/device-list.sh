@@ -1,0 +1,374 @@
+#!/usr/bin/env bash
+# Unit tests of the device list: bash tests/unit/device-list.sh
+# (block_devices.lunar, and nice_size and determine_mount_opts of
+# filesystems.lunar). No root and no devices: the storage commands are
+# functions that log their arguments to $T/calls and read a model in $T.
+
+HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 1
+T=$(mktemp -d) && [ -d "$T" ] || exit 1
+trap 'rm -rf "${T:?}"' EXIT
+export IFS=$'\t\n'
+unset LC_ALL
+FAILED=0
+
+for lib in storage block_devices filesystems; do
+  . "$HERE/../../lunar-install/lib/$lib.lunar" || exit 1
+done
+
+eq()
+{ # DESCRIPTION EXPECTED ACTUAL
+  if [ "$2" != "$3" ]; then
+    printf 'FAIL: %s\n  expected: %q\n  got:      %q\n' "$1" "$2" "$3"
+    FAILED=1
+  fi
+}
+
+# ---------------------------------------------------------------- the model
+# tree:   "PARENT NAME TYPE" lines, NAME sits on PARENT, "-" for a disk
+# fstype: "NAME FSTYPE" lines, what lsblk knows (from udev)
+# blkid:  "NAME TYPE" lines, what blkid -p finds
+# lv:     "PATH active|off MISSING" lines, MISSING disks in its group
+# trim:   disks with TRIM
+# sum:    the checksum of /proc/partitions
+reset()
+{
+  local f
+  for f in calls tree fstype blkid lv trim; do : > "$T/$f"; done
+  echo 1 > "$T/sum"
+  unset DEVICES PROC_PARTITIONS_MD5
+  PARTITIONS=()
+}
+
+called() { local IFS=' '; echo "$*" >> "$T/calls"; }
+count() { grep -c "^$1" "$T/calls"; }
+
+node_of()
+{ # /dev/VG/LV as the name of its node
+  local vg lv
+  case $1 in
+    /dev/mapper/*) echo "$1" ;;
+    /dev/*/*)
+      vg=${1#/dev/} lv=${1##*/}
+      vg=${vg%/*}
+      echo "/dev/mapper/${vg//-/--}-${lv//-/--}" ;;
+    *) echo "$1" ;;
+  esac
+}
+
+walk()
+{ # up|down NODE: as lsblk, a device again below each parent
+  local p n t
+  awk -v n="$2" '$2 == n { print $2, $3; exit }' "$T/tree"
+  while IFS=' ' read -r p n t; do
+    if [ "$1" = up ]; then
+      [ "$p" != "$2" ] || walk up "$n"
+    else
+      [ "$n" != "$2" ] || [ "$p" = - ] || walk down "$p"
+    fi
+  done < "$T/tree"
+}
+
+lsblk()
+{ # -FLAGS COLUMNS [DEV]
+  local dir=up dev
+  called lsblk "$@"
+  [[ $1 != *s* ]] || dir=down
+  if [ -n "$3" ]; then
+    dev=$(node_of "$3")
+    grep -qF -- " $dev " "$T/tree" || { echo "lsblk: $3: not a block device" >&2; return 32; }
+  fi
+  for dev in ${dev:-$(awk '$1 == "-" { print $2 }' "$T/tree")}; do
+    walk $dir "$dev"
+  done | case $2 in
+    NAME,TYPE) cat ;;
+    FSTYPE) awk 'NR == FNR { fs[$1] = $2; next } { print fs[$1] }' "$T/fstype" - ;;
+    *) echo "unexpected column $2" >&2 ;;
+  esac
+}
+
+blkid()
+{
+  called blkid "$@"
+  [ "${*:1:$#-1}" = $'-p\t-s\tTYPE\t-o\tvalue' ] || { echo "unexpected: blkid $*" >&2; return 4; }
+  awk -v d="$(node_of "${*: -1}")" '$1 == d { print $2; ok = 1 } END { exit ok ? 0 : 2 }' "$T/blkid"
+}
+
+lvs()
+{
+  called lvs "$@"
+  [[ $* == *lv_active=active* ]] || { echo "lvs: inactive volumes are not excluded" >&2; return 5; }
+  [[ $* == *vg_missing_pv_count=0* ]] || { echo "lvs: incomplete groups are not excluded" >&2; return 5; }
+  echo '  WARNING: a warning of lvs' >&2
+  awk '$2 == "active" && $3 == 0 { print "  " $1 }' "$T/lv"
+}
+
+# like the real one it fails on dm and md devices
+hdparm()
+{
+  called hdparm "$@"
+  case $2 in
+    /dev/sd*) ;;
+    *) echo "HDIO_DRIVE_CMD(identify) failed" >&2; return 5 ;;
+  esac
+  echo "ATA device"
+  ! grep -qx "$(echo "$2" | tr -d 0-9)" "$T/trim" || echo "   *  Data Set Management TRIM supported"
+}
+
+md5sum() { cat "$T/sum"; }
+
+listed()
+{ # what was read, on one line
+  local IFS=' '
+  echo "${DEVICES[*]}"
+}
+
+# ------------------------------------------------------------------ sizes
+for loc in '' C sv_SE.UTF-8 de_DE.UTF-8; do
+  # bash warns about a locale the host doesn't have
+  [ -z "$( (export LC_ALL="$loc") 2>&1)" ] || continue
+  if [ -n "$loc" ]; then export LC_ALL="$loc"; else unset LC_ALL; fi
+  while IFS=' ' read -r bytes size; do
+    eq "[$loc] nice_size $bytes" "$size" "$(nice_size "$bytes")"
+  done << 'ROWS'
+0 0 MB
+1048576 1 MB
+1572863 1 MB
+1572864 2 MB
+104857600 100 MB
+107374182 102 MB
+107374183 0.1 GB
+161061273 0.1 GB
+161061274 0.2 GB
+512000000 0.5 GB
+1020054732 0.9 GB
+1020054733 1.0 GB
+1073741824 1.0 GB
+118111600640 110.0 GB
+256060514304 238.5 GB
+1099511627776 1024.0 GB
+36028797018963968 33554432.0 GB
+ROWS
+done
+unset LC_ALL
+eq "nice_size without a size" "0 MB" "$(nice_size '' 2>&1)"
+
+# --------------------------------------------------------- plain and RAID
+reset
+cat > "$T/tree" << 'TREE'
+- /dev/sda disk
+/dev/sda /dev/sda1 part
+/dev/sda /dev/sda2 part
+/dev/sda /dev/sda3 part
+/dev/sda3 /dev/md1 raid1
+- /dev/sdb disk
+/dev/sdb /dev/sdb1 part
+/dev/sdb1 /dev/md1 raid1
+/dev/sdb /dev/sdb2 part
+/dev/sdb2 /dev/md0 linear
+- /dev/sdc disk
+/dev/sdc /dev/sdc1 part
+- /dev/sdd disk
+- /dev/sr0 rom
+- /dev/sde disk
+/dev/sde /dev/sde1 part
+- /dev/sdf disk
+/dev/sdf /dev/sdf1 part
+TREE
+printf '%s\n' '/dev/sda1 ext4' '/dev/sda3 linux_raid_member' '/dev/sdb1 linux_raid_member' \
+  '/dev/sdb2 linux_raid_member' '/dev/md1 ext4' > "$T/blkid"
+# the installer's own stick, and disks of a firmware RAID
+printf '%s\n' '/dev/sdc1 iso9660' '/dev/sde isw_raid_member' '/dev/sdf ddf_raid_member' > "$T/fstype"
+err=$(block_devices init 2>&1); eq "plain and RAID: no messages" "" "$err"
+: > "$T/calls"
+block_devices init
+eq "plain and RAID" \
+  "/dev/sda:disk /dev/sda1:part /dev/sda2:part /dev/sdb:disk /dev/sdd:disk /dev/md0:other /dev/md1:other" \
+  "$(listed)"
+eq "plain and RAID: no LVM call" 0 "$(count lvs)"
+
+# whole disks in an array with partitions: these are below each disk
+reset
+cat > "$T/tree" << 'TREE'
+- /dev/sda disk
+/dev/sda /dev/md0 raid1
+- /dev/sdb disk
+/dev/sdb /dev/md0 raid1
+/dev/md0 /dev/md0p1 part
+TREE
+printf '%s\n' '/dev/sda linux_raid_member' '/dev/sdb linux_raid_member' > "$T/blkid"
+block_devices init
+eq "partitioned array: each once" \
+  "/dev/sda:disk /dev/md0p1:part /dev/sdb:disk /dev/md0:other" "$(listed)"
+
+# ----------------------------------------------------------- LVM and LUKS
+# sda2: group my-vg on LUKS and on sdb1; sda3: open, empty; sda4: locked;
+# sda5: open, holds an array member; sdc: LUKS on the whole disk;
+# md0: LUKS on it, md1: a disk of group data, md2: empty
+reset
+cat > "$T/tree" << 'TREE'
+- /dev/sda disk
+/dev/sda /dev/sda1 part
+/dev/sda /dev/sda2 part
+/dev/sda2 /dev/mapper/crypt0 crypt
+/dev/mapper/crypt0 /dev/mapper/my--vg-my--lv lvm
+/dev/sda /dev/sda3 part
+/dev/sda3 /dev/mapper/crypt1 crypt
+/dev/sda /dev/sda4 part
+/dev/sda /dev/sda5 part
+/dev/sda5 /dev/mapper/crypt5 crypt
+- /dev/sdb disk
+/dev/sdb /dev/sdb1 part
+/dev/sdb1 /dev/mapper/my--vg-my--lv lvm
+/dev/sdb1 /dev/mapper/my--vg-luks lvm
+/dev/mapper/my--vg-luks /dev/mapper/crypt2 crypt
+/dev/sdb1 /dev/mapper/my--vg-pv lvm
+/dev/sdb1 /dev/mapper/my--vg-pool_tmeta lvm
+- /dev/sdc disk
+/dev/sdc /dev/mapper/crypt3 crypt
+- /dev/sdd disk
+/dev/sdd /dev/sdd1 part
+/dev/sdd1 /dev/md0 raid1
+/dev/md0 /dev/mapper/crypt4 crypt
+/dev/sdd /dev/sdd2 part
+/dev/sdd2 /dev/md1 raid1
+/dev/md1 /dev/mapper/data-d_1 lvm
+/dev/sdd /dev/sdd3 part
+/dev/sdd3 /dev/md2 raid1
+/dev/sdd /dev/sdd4 part
+/dev/sdd4 /dev/mapper/half-first lvm
+TREE
+cat > "$T/blkid" << 'BLKID'
+/dev/sda1 ext4
+/dev/sda2 crypto_LUKS
+/dev/mapper/crypt0 LVM2_member
+/dev/mapper/my--vg-my--lv ext4
+/dev/sda3 crypto_LUKS
+/dev/sda4 crypto_LUKS
+/dev/sda5 crypto_LUKS
+/dev/mapper/crypt5 linux_raid_member
+/dev/sdb1 LVM2_member
+/dev/mapper/my--vg-luks crypto_LUKS
+/dev/mapper/my--vg-pv LVM2_member
+/dev/sdc crypto_LUKS
+/dev/sdd1 linux_raid_member
+/dev/md0 crypto_LUKS
+/dev/sdd2 linux_raid_member
+/dev/md1 LVM2_member
+/dev/sdd3 linux_raid_member
+/dev/sdd4 LVM2_member
+BLKID
+# half: a disk is missing, first is active all the same; old: inactive
+cat > "$T/lv" << 'LV'
+/dev/my-vg/my-lv active 0
+/dev/my-vg/luks active 0
+/dev/my-vg/pv active 0
+/dev/data/d_1 active 0
+/dev/half/first active 1
+/dev/old/root off 0
+LV
+block_devices init
+eq "LVM and LUKS: disks" $'/dev/sda\n/dev/sdb\n/dev/sdc\n/dev/sdd' "$(block_devices listall disk)"
+eq "LVM and LUKS: partitions" /dev/sda1 "$(block_devices listall part)"
+eq "LVM and LUKS: others" \
+  $'/dev/data/d_1\n/dev/mapper/crypt1\n/dev/mapper/crypt2\n/dev/mapper/crypt3\n/dev/mapper/crypt4\n/dev/md2\n/dev/my-vg/my-lv' \
+  "$(block_devices listall other | LC_ALL=C sort)"
+eq "LVM and LUKS: one LVM call" 1 "$(count lvs)"
+err=$(block_devices rescan 2>&1); eq "LVM and LUKS: no messages" "" "$err"
+
+# --------------------------------------------------------- init and rescan
+reset
+cat > "$T/tree" << 'TREE'
+- /dev/sda disk
+/dev/sda /dev/sda1 part
+/dev/sda /dev/sda2 part
+/dev/sda /dev/sda11 part
+TREE
+block_devices init
+block_devices use /dev/sda1
+before=$(listed)
+# new content, the same /proc/partitions
+echo '/dev/sda2 LVM2_member' > "$T/blkid"
+: > "$T/calls"
+block_devices init
+eq "init: nothing changed" "$before" "$(listed)"
+eq "init: nothing read" "" "$(cat "$T/calls")"
+PARTITIONS=( "/dev/sda1:/:ext4:defaults:1::-F:yes" "/dev/gone:/home:ext4:defaults:2:-c -v:-F:yes" )
+block_devices rescan
+want="/dev/sda:disk /dev/sda1:part:used /dev/sda11:part"
+eq "rescan" "$want" "$(listed)"
+eq "rescan: unused" /dev/sda11 "$(block_devices list part)"
+block_devices init
+eq "init after a rescan" "$want" "$(listed)"
+PARTITIONS=()
+block_devices rescan
+eq "rescan: unassigned" "/dev/sda:disk /dev/sda1:part /dev/sda11:part" "$(listed)"
+: > "$T/blkid"
+echo 2 > "$T/sum"
+block_devices init
+eq "init: /proc/partitions changed" \
+  "/dev/sda:disk /dev/sda1:part /dev/sda2:part /dev/sda11:part" "$(listed)"
+
+reset
+cat > "$T/tree" << 'TREE'
+- /dev/sda disk
+/dev/sda /dev/sda1 part
+/dev/sda1 /dev/mapper/crypt0 crypt
+/dev/sda /dev/sda2 part
+/dev/sda2 /dev/mapper/my--vg-my--lv lvm
+TREE
+printf '/dev/sda1 crypto_LUKS\n/dev/sda2 LVM2_member\n' > "$T/blkid"
+echo '/dev/my-vg/my-lv active 0' > "$T/lv"
+PARTITIONS=( "/dev/my-vg/my-lv:/:ext4:defaults:1::-F:yes" "/dev/mapper/crypt0:/home:ext4:defaults:2::-F:yes" )
+block_devices rescan
+eq "rescan: volume and LUKS in use" "" "$(block_devices list other)"
+eq "rescan: volume and LUKS listed" $'/dev/mapper/crypt0\n/dev/my-vg/my-lv' \
+  "$(block_devices listall other | LC_ALL=C sort)"
+
+# ---------------------------------------------------------- mount options
+reset
+cat > "$T/tree" << 'TREE'
+- /dev/sda disk
+/dev/sda /dev/sda1 part
+/dev/sda1 /dev/mapper/crypt0 crypt
+/dev/mapper/crypt0 /dev/mapper/lunar-root lvm
+/dev/mapper/crypt0 /dev/mapper/lunar-home lvm
+/dev/sda /dev/sda2 part
+/dev/sda2 /dev/md0 raid1
+- /dev/sdb disk
+/dev/sdb /dev/sdb1 part
+/dev/sdb1 /dev/mapper/lunar-home lvm
+/dev/sdb /dev/sdb2 part
+/dev/sdb2 /dev/md0 raid1
+/dev/md0 /dev/mapper/crypt1 crypt
+TREE
+TRIM='defaults,noatime,discard'
+while IFS=' ' read -r trim dev fs want; do
+  echo "$trim" | tr , '\n' > "$T/trim"
+  eq "TRIM on $trim: $dev, $fs" "$want" "$(determine_mount_opts "$dev" "$fs" 2> /dev/null)"
+done << ROWS
+/dev/sda /dev/lunar/root ext4 $TRIM
+/dev/sda /dev/lunar/root vfat defaults,noatime
+/dev/sda /dev/lunar/root swap defaults,discard
+/dev/sda /dev/mapper/crypt0 btrfs $TRIM
+none /dev/lunar/root ext4 defaults
+/dev/sdb /dev/lunar/root ext4 defaults
+/dev/sda /dev/lunar/home ext4 defaults
+/dev/sdb /dev/lunar/home ext4 defaults
+/dev/sda,/dev/sdb /dev/lunar/home ext4 $TRIM
+/dev/sda,/dev/sdb /dev/mapper/crypt1 xfs $TRIM
+/dev/sda /dev/mapper/crypt1 xfs defaults
+/dev/sda,/dev/sdb /dev/md0 ext4 defaults
+/dev/sda /dev/sda1 ext4 $TRIM
+/dev/sda /dev/sda ext4 $TRIM
+/dev/sdb /dev/sda1 ext4 defaults
+/dev/sda /dev/sda9 ext4 $TRIM
+ROWS
+: > "$T/calls"
+determine_mount_opts /dev/sda1 ext4 > /dev/null
+eq "a partition itself is asked" 'hdparm -I /dev/sda1' "$(grep hdparm "$T/calls")"
+# LUKS on something that is no disk
+printf '%s\n' '- /dev/loop0 loop' '/dev/loop0 /dev/mapper/crypt0 crypt' > "$T/tree"
+eq "no disk below" defaults "$(determine_mount_opts /dev/mapper/crypt0 ext4 2> /dev/null)"
+
+[ $FAILED = 0 ] && echo "PASS"
+exit $FAILED

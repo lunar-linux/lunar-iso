@@ -15,8 +15,15 @@
 #############################################################
 
 nice_size()
-{
-  echo $1 | sed -e 's/\(.*[0-9]\)\([0-9]\)\([0-9]\)\([0-9]$\)/\1.\2KB/' -e 's/\(.*[0-9]\)\([0-9]\)\([0-9]\)\([0-9]\)\(\.[0-9]KB$\)/\1.\2MB/' -e 's/\(.*[0-9]\)\([0-9]\)\([0-9]\)\([0-9]\)\(\.[0-9]MB$\)/\1.\2GB/'
+{ # BYTES
+  local BYTES=${1:-0} TENTHS
+  # below 0.1 GB (1024^3 / 10 bytes) in MB; adding a half rounds to nearest
+  if (( BYTES * 10 < 1073741824 )); then
+    echo "$(( (BYTES + 524288) / 1048576 )) MB"
+  else
+    TENTHS=$(( (BYTES * 10 + 536870912) / 1073741824 ))
+    echo "$(( TENTHS / 10 )).$(( TENTHS % 10 )) GB"
+  fi
 }
 
 menu_list_targets()
@@ -123,10 +130,29 @@ select_swap_file()
 }
 
 
+# LUKS and LVM pass TRIM on, so all disks below them must support it
+supports_trim()
+{ # DEV
+  local STACK DISC DISCS
+  STACK=$(storage_stack $1 2> /dev/null)
+  case ${STACK%%$'\n'*} in
+    *$'\t'crypt|*$'\t'lvm)
+      DISCS=$(awk '$2 == "disk" { print $1 }' <<< "$STACK")
+      [ -n "$DISCS" ] || return 1
+      ;;
+    *)
+      DISCS=$1
+      ;;
+  esac
+  for DISC in $DISCS; do
+    hdparm -I $DISC | grep -q TRIM || return 1
+  done
+}
+
+
 determine_mount_opts()
 {
-  # Check for TRIM support
-  if hdparm -I $1 | grep -q TRIM; then
+  if supports_trim $1; then
     if [ "$2" == "swap" ]; then
       echo "defaults,discard"
     else
