@@ -75,11 +75,43 @@ luks_name_on()
 }
 
 
+# the array of the RAID step (W) that DEV is a member or spare of, or nothing
+luks_raid_of()
+{ # DEV
+  local RECORD MEMBERS
+  for RECORD in "${RAIDARRAYS[@]}"; do
+    # NAME:LEVEL:DEV,DEV:DEV,DEV
+    MEMBERS=${RECORD#*:*:}
+    if [[ ",${MEMBERS//:/,}," == *",$1,"* ]]; then
+      echo "${RECORD%%:*}"
+      return
+    fi
+  done
+}
+
+
+# true when DEV or something below it is set aside for an array that isn't
+# started yet
+luks_below_raid()
+{ # DEV
+  local STACK NAME ARRAY
+  STACK=$(storage_stack "$1" | cut -f1)
+  for NAME in $STACK; do
+    ARRAY=$(luks_raid_of "$NAME")
+    # the record stays after the start; the array is then in the stack
+    if [ -n "$ARRAY" ] && ! grep -qxF "/dev/$ARRAY" <<< "$STACK"; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+
 # what DEV, or something on it, is used for, as the end of the message
 # "DEV is ..."; nothing when it is unused
 luks_device_use()
 { # DEV
-  local LINE NAME VG RECORD MNT
+  local LINE NAME VG RECORD MNT SELECTED ARRAY
   for LINE in $(storage_users "$1"); do
     NAME=${LINE% *}
     VG=$(lvm_group_of "$NAME" vg_name)
@@ -94,24 +126,34 @@ luks_device_use()
       if [ "${RECORD%%:*}" == "$NAME" ]; then
         MNT=${RECORD#*:}
         MNT=${MNT%%:*}
+        # a selected device can be without a mount point
+        SELECTED=yes
       fi
     done
+    [ -n "$ARRAY" ] || ARRAY=$(luks_raid_of "$NAME")
   done
-  [ -z "$MNT" ] || echo "selected in step M ($MNT). Unassign it there first."
+  if [ -n "$SELECTED" ]; then
+    echo "selected in step M${MNT:+ ($MNT)}. Unassign it there first."
+  elif [ -n "$ARRAY" ]; then
+    echo "used by RAID array $ARRAY. Remove it there first."
+  fi
 }
 
 
 # Partitions, md arrays and volumes, also those that block_devices hides
-# because they hold LUKS. Partitions only of the disks it lists.
+# because they hold LUKS. Partitions only of the disks it lists. An array with
+# partitions is like a disk: only its partitions count.
 luks_list_candidates()
 {
-  local LIST DISK
+  local LIST DISK ARRAY
   LIST=$($_lsblk NAME,TYPE)
   {
     for DISK in $(block_devices listall disk); do
       $_lsblk NAME,TYPE "$DISK" | grep " part$"
     done
-    grep -E " (raid[0-9]+|linear)$" <<< "$LIST"
+    for ARRAY in $(grep -E " (raid[0-9]+|linear)$" <<< "$LIST" | cut -d' ' -f1); do
+      $_lsblk NAME,TYPE "$ARRAY" | grep -qE "^${ARRAY}p?[0-9]+ part$" || echo "$ARRAY"
+    done
     if grep -q " lvm$" <<< "$LIST"; then
       lvs --noheadings -o lv_path -S "lv_active=active && vg_missing_pv_count=0" 2>> "$LOG" | tr -d ' ' | grep .
     fi
@@ -122,30 +164,23 @@ luks_list_candidates()
 # the entries of the menu: a line with the device, a line with its label
 luks_list_devices()
 {
-  local DEV BYTES NAME LABEL UNUSED RECORD
+  local DEV BYTES NAME LABEL UNUSED
   UNUSED=$(block_devices list part; block_devices list other)
   for DEV in $(luks_list_candidates); do
     BYTES=$(blockdev --getsize64 "$DEV" 2> /dev/null)
-    if (( ${BYTES:-0} < 32 * 1048576 )) || storage_stack "$DEV" | grep -q "crypt$"; then
-      continue
-    fi
     NAME=$(luks_name_on "$DEV")
     if [ -n "$NAME" ]; then
+      # always listed: other steps send the user here to close it
       LABEL="encrypted, open ($NAME)"
+    elif (( ${BYTES:-0} < 32 * 1048576 )) || storage_stack "$DEV" | grep -q "crypt$" ||
+        luks_below_raid "$DEV" || [ -n "$(luks_device_use "$DEV")" ]; then
+      continue
+    elif [ "$(blkid -p -s TYPE -o value "$DEV" 2> /dev/null)" == "crypto_LUKS" ]; then
+      LABEL="encrypted, locked: unlock it"
+    elif grep -qxF "$DEV" <<< "$UNUSED" && ! is_storage_member "$DEV"; then
+      LABEL="not encrypted: encrypt it"
     else
-      # members of a RAID array that isn't started yet
-      for RECORD in "${RAIDARRAYS[@]}"; do
-        [[ ",${RECORD//:/,}," != *",$DEV,"* ]] || continue 2
-      done
-      if [ -n "$(luks_device_use "$DEV")" ]; then
-        continue
-      elif [ "$(blkid -p -s TYPE -o value "$DEV" 2> /dev/null)" == "crypto_LUKS" ]; then
-        LABEL="encrypted, locked: unlock it"
-      elif grep -qxF "$DEV" <<< "$UNUSED" && ! is_storage_member "$DEV"; then
-        LABEL="not encrypted: encrypt it"
-      else
-        continue
-      fi
+      continue
     fi
     echo "$DEV"
     echo "$(nice_size "$BYTES"), $LABEL"
@@ -205,7 +240,7 @@ luks_unlock()
       break
     # cryptsetup has another status for an empty passphrase
     elif [ $STATUS != 2 ] && [ -n "$TEXT" ]; then
-      luks_failed "Encrypting $1" "$OUTPUT"
+      luks_failed "Opening $1" "$OUTPUT"
       return 1
     elif [ -z "$STORED" ]; then
       msgbox "Wrong passphrase, try again."

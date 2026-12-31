@@ -359,6 +359,69 @@ script cancel
 luks_setup
 eq "listing: assigned locked device" "" "$(command grep '^/dev/sda5 ' "$T/items")"
 
+entries()
+{ # DEV...: what Y lists of these
+  local want
+  want=$(IFS='|'; echo "$*")
+  script cancel
+  luks_setup
+  command grep -E "^($want) = " "$T/items"
+}
+# md1 is like a disk: only its partitions are listed, whatever they hold
+listing_model
+PARTITIONS=()
+printf '%s\n' '/dev/md1p1 ext4' '/dev/md1p2 crypto_LUKS' >> "$T/blkid"
+block_devices rescan
+eq "partitioned array: data and locked" \
+  $'/dev/md1p1 = 100 MB, not encrypted: encrypt it\n/dev/md1p2 = 100 MB, encrypted, locked: unlock it' \
+  "$(entries /dev/md1 /dev/md1p1 /dev/md1p2)"
+echo '/dev/md1p2 /dev/mapper/crypt7 crypt' >> "$T/tree"
+eq "partitioned array: open" $'/dev/md1p2 = 100 MB, encrypted, open (crypt7)' \
+  "$(entries /dev/md1 /dev/md1p2)"
+# a name that ends in a letter has partitions without the "p"
+command sed 's/md1/md_home/g; s/md_homep/md_home/g' "$T/tree" > "$T/new"
+mv "$T/new" "$T/tree"
+block_devices rescan
+eq "partitioned array: named" $'/dev/md_home1 = 100 MB, not encrypted: encrypt it' \
+  "$(entries /dev/md_home /dev/md_home1)"
+
+listing_model
+PARTITIONS=( "/dev/sda2::ext4:defaults:2::-F:yes" )
+echo '/dev/sda5 100' >> "$T/mb"
+PARTITIONS+=( "/dev/sda5:::::::" )
+block_devices rescan
+eq "selected without a mount point" "" "$(entries /dev/sda2 /dev/sda5)"
+
+# a whole disk in an array that isn't started
+listing_model
+printf '%s\n' '- /dev/sdd disk' '/dev/sdd /dev/sdd1 part' '/dev/sdd /dev/sdd2 part' \
+  '/dev/sdd /dev/sdd3 part' '/dev/sdd3 /dev/mapper/crypt8 crypt' '- /dev/sddx disk' \
+  '/dev/sddx /dev/sddx1 part' >> "$T/tree"
+printf '%s\n' '/dev/sdd2 crypto_LUKS' '/dev/sdd3 crypto_LUKS' >> "$T/blkid"
+for record in md8:1:/dev/sdd: md8:1:/dev/sde,/dev/sdd: md8:1:/dev/sde:/dev/sdd; do
+  RAIDARRAYS=( "$record" )
+  block_devices rescan
+  eq "disk in a pending array [$record]" \
+    $'/dev/sdd3 = 100 MB, encrypted, open (crypt8)\n/dev/sddx1 = 100 MB, not encrypted: encrypt it' \
+    "$(entries /dev/sdd1 /dev/sdd2 /dev/sdd3 /dev/sddx1)"
+done
+# the record of a started array stays
+RAIDARRAYS=( md0:1:/dev/sdc1: )
+block_devices rescan
+eq "started array" $'/dev/md0 = 100 MB, not encrypted: encrypt it' "$(entries /dev/md0 /dev/sdc1)"
+
+# LUKS on LUKS: d1 and the locked d2 are hidden, an open one is not
+listing_model
+echo '/dev/mapper/data-d2 /dev/mapper/crypt9 crypt' >> "$T/tree"
+eq "open on top of LUKS" $'/dev/data/d2 = 100 MB, encrypted, open (crypt9)' \
+  "$(entries /dev/data/d1 /dev/data/d2)"
+script /dev/data/d2 Close cancel
+luks_setup
+eq "open on top of LUKS: close" 'cryptsetup close crypt9' "$(changes)"
+listing_model
+echo '/dev/sda7 20' >> "$T/mb"
+eq "small open device" $'/dev/sda7 = 20 MB, encrypted, open (crypt1)' "$(entries /dev/sda7)"
+
 reset
 printf '%s\n' '- /dev/sda disk' '/dev/sda /dev/sda1 part' > "$T/tree"
 echo '/dev/sda1 1' > "$T/mb"
@@ -469,7 +532,7 @@ for PASSPHRASE in '' oldpass; do
   echo 'cryptsetup open' > "$T/fail"
   if [ -n "$stored" ]; then script /dev/sda1 Unlock cancel; else script /dev/sda1 Unlock =oldpass cancel; fi
   luks_setup
-  eq "unlocking fails [$stored]" "msgbox: Encrypting /dev/sda1 failed: $TAIL The full output is in $LOG." \
+  eq "unlocking fails [$stored]" "msgbox: Opening /dev/sda1 failed: $TAIL The full output is in $LOG." \
     "$(command grep msgbox "$T/dialogs")"
   eq "unlocking fails [$stored]: answers used" "" "$(< "$T/script")"
 done
@@ -487,6 +550,31 @@ locked
 script /dev/sda1 cancel
 menu=$(luks_locked_menu /dev/sda1 > /dev/null; command cat "$T/items")
 eq "locked: menu" $'Unlock = Enter the passphrase and keep the data\nEncrypt = Encrypt it again and erase the data' "$menu"
+
+# ------------------------------------------------------ special characters
+printf '%s\n' '-leading-dash' '--key-file=/x' '%s%d%n 100%' 'back\slash\n\\' "it's \"quoted\"" \
+  '$HOME ${PATH}' '`id` $(id)' '* ? [a-z]*' '  outer spaces  ' '        ' 'a:b;c|d&e<f>#g!' > "$T/special"
+while IFS= read -r -u 3 text; do
+  one_disk
+  script /dev/sda1 yes "=$text" "=$text" /dev/sda1 Close /dev/sda1 Unlock cancel
+  luks_setup
+  eq "special [$text]: encrypted with it" "/dev/sda1 $text" "$(< "$T/pass")"
+  eq "special [$text]: no newline" 1 "$(( $(command wc -l < "$T/pass") ))"
+  eq "special [$text]: opened again" 1 "$(command grep -c '/dev/sda1 is open as' "$T/dialogs")"
+  eq "special [$text]: answers used" "" "$(< "$T/script")"
+  [ -z "${text// /}" ] || no_secret "special [$text]" "$text"
+done 3< "$T/special"
+# another system can have set one that isn't allowed for a new device
+echo 'lösenord ñ 密码' >> "$T/special"
+while IFS= read -r -u 3 text; do
+  locked "$text"
+  script /dev/sda2 Unlock =wrong "=$text" cancel
+  luks_setup
+  eq "special unlock [$text]" 1 "$(command grep -c '/dev/sda2 is open as' "$T/dialogs")"
+  eq "special unlock [$text]: for reuse" "$text" "$PASSPHRASE"
+  eq "special unlock [$text]: answers used" "" "$(< "$T/script")"
+  [ -z "${text// /}" ] || no_secret "special unlock [$text]" "$text"
+done 3< "$T/special"
 
 # ----------------------------------------------------------- open devices
 opened()
@@ -544,7 +632,21 @@ opened
 PARTITIONS=( "/dev/mapper/crypt00:/:ext4:defaults:1::-F:yes" "/dev/mapper/crypt0:/home:ext4:defaults:2::-F:yes" )
 refused "selected" 'crypt0 is selected in step M (/home). Unassign it there first.'
 opened
+PARTITIONS=( "/dev/mapper/crypt0::ext4:defaults:2::-F:yes" )
+refused "selected, no mount point" 'crypt0 is selected in step M. Unassign it there first.'
+opened
+for record in md0:1:/dev/mapper/crypt0: md0:1:/dev/sda2,/dev/mapper/crypt0: md0:1:/dev/sda2:/dev/mapper/crypt0; do
+  RAIDARRAYS=( md1:1:/dev/mapper/crypt00: "$record" )
+  refused "pending array [$record]" 'crypt0 is used by RAID array md0. Remove it there first.'
+done
+opened
+RAIDARRAYS=( md0:1:/dev/mapper/crypt00: md1:1:: )
+script /dev/sda1 Close cancel
+luks_setup
+eq "in no array" 'cryptsetup close crypt0' "$(changes)"
+opened
 echo '/dev/mapper/crypt0 /dev/md5 raid1' >> "$T/tree"
+RAIDARRAYS=( md5:1:/dev/mapper/crypt0: )
 PARTITIONS=( "/dev/md5:/srv:ext4:defaults:2::-F:yes" )
 refused "array on it selected" 'crypt0 is selected in step M (/srv). Unassign it there first.'
 opened
