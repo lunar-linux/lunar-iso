@@ -82,6 +82,18 @@ storage_stack()
 }
 
 
+# The installer's own name for a block device, whatever name DEV is, such as a
+# link or /dev/dm-0; DEV itself when lsblk doesn't know it
+storage_device_name()
+{ # DEV
+  local NAME
+  NAME=$(storage_stack "$1" 2> /dev/null | head -n 1 | cut -f1)
+  # LVM's internal volumes have no /dev/VG/LV
+  [ -b "$NAME" ] || NAME=$1
+  echo "$NAME"
+}
+
+
 # The type of what is on DEV as one word, or nothing. Only to name the content
 # in a question: a leftover signature can win, so never decide with it whether
 # DEV is a locked LUKS device.
