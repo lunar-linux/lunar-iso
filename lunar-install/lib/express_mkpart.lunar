@@ -401,11 +401,11 @@ express_mkpart()
 
   BOOT=$(part_dev "$DISK" $BOOT_NUM)
   PARTITIONS=(
-    "$BOOT:/boot:$BOOT_FS:$(determine_mount_opts "$DISK" $BOOT_FS):$(determine_fsck_pass /boot)::$BOOT_FORCE:yes"
-    "$ROOT:/:ext4:$(determine_mount_opts "$DISK" ext4):$(determine_fsck_pass /)::-F:yes"
+    "$BOOT:/boot:$BOOT_FS:$(determine_mount_opts "$DISK" $BOOT_FS):$(determine_fsck_pass $BOOT_FS /boot)::$BOOT_FORCE:yes"
+    "$ROOT:/:ext4:$(determine_mount_opts "$DISK" ext4):$(determine_fsck_pass ext4 /)::-F:yes"
   )
   if [ -n "$SWAP_DEV" ]; then
-    PARTITIONS+=( "$SWAP_DEV:swap:swap:$(determine_mount_opts "$DISK" swap):$(determine_fsck_pass /)::-f:yes" )
+    PARTITIONS+=( "$SWAP_DEV:swap:swap:$(determine_mount_opts "$DISK" swap):$(determine_fsck_pass swap)::-f:yes" )
     SWAP_ENABLED=1
   else
     SWAPFILE=/swapfile

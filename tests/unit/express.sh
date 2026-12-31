@@ -314,9 +314,9 @@ lvcreate -y -W y --devices $PV -L 20g -n root lunar"
     fi
     eq "$W: commands" "$WANT" "$(changes)"
     RECORDS="$DISK$B:/boot:$BOOT_RECORD
-$R:/:ext4:defaults,noatime,discard:2::-F:yes"
+$R:/:ext4:defaults,noatime,discard:1::-F:yes"
     [ -z "$S" ] || RECORDS+="
-$S:swap:swap:defaults,discard:2::-f:yes"
+$S:swap:swap:defaults,discard:0::-f:yes"
     eq "$W: records" "$RECORDS" "$(printf '%s\n' "${PARTITIONS[@]}")"
     eq "$W: state" "$R $DISK$B <$FILE> 1024 <${S:+1}> 6 \\Z2 <> <> 1" \
       "$ROOT $BOOT <$SWAPFILE> $SWAPSIZE <$SWAP_ENABLED> $STEP $S_OK <$L_OK> <$T_OK> $DONE_PARTITIONING"
