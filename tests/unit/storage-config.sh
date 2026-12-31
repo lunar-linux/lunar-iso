@@ -260,7 +260,9 @@ eq "LUKS with integrity: no TRIM, or it doesn't open" "crypt0 UUID=uuid-of-sda2 
 reset
 printf '/dev/mapper/crypt0 is active.\n  type:    PLAIN\n  device:  /dev/sdc0\n' > "$T/status/crypt0"
 select_ /dev/sda1 / /dev/mapper/crypt0 /home
-write_ "plain dm-crypt"
+out=$(storage_write_config 2>&1)
+eq "plain dm-crypt: status" 1 $?
+eq "plain dm-crypt: problem" "/dev/mapper/crypt0 is not LUKS, so it is missing in /etc/crypttab." "$out"
 eq "plain dm-crypt: no files" "" "$(find "$TARGET" -type f)"
 
 # --------------------------------------------------------------------- md

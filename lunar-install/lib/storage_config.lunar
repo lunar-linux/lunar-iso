@@ -140,8 +140,11 @@ storage_write_config()
   for NAME in $(awk -F '\t' '$3 == "crypt" { print $2 }' <<< "$USED" | sort -u | sort -V); do
     STATUS=$(cryptsetup status "${NAME##*/}")
     TYPE=$(awk '$1 == "type:" { print $2 }' <<< "$STATUS")
-    # the integrity layer below LUKS is a crypt device of its own
-    if [ -n "$TYPE" ] && [[ $TYPE != LUKS* ]]; then
+    if [ "$TYPE" == "INTEGRITY" ]; then
+      # the integrity layer below LUKS is a crypt device of its own
+      continue
+    elif [ -n "$TYPE" ] && [[ $TYPE != LUKS* ]]; then
+      PROBLEMS+="$NAME is not LUKS, so it is missing in /etc/crypttab."$'\n'
       continue
     fi
     LUKS=1
