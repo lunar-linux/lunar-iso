@@ -56,12 +56,14 @@ luks_log()
 
 
 luks_failed()
-{ # WHAT OUTPUT
+{ # WHAT OUTPUT [NOTE]
   $DIALOG --cr-wrap --msgbox "$1 failed:
 
 $(tail -n 8 <<< "$2")
 
-The full output is in $LOG." 0 0
+The full output is in $LOG.${3:+
+
+$3}" 0 0
 }
 
 
@@ -111,7 +113,7 @@ luks_below_raid()
 # "DEV is ..."; nothing when it is unused
 luks_device_use()
 { # DEV
-  local LINE NAME VG RECORD MNT SELECTED ARRAY
+  local LINE NAME VG MOUNT MNT SELECTED ARRAY
   for LINE in $(storage_users "$1"); do
     NAME=${LINE% *}
     VG=$(lvm_group_of "$NAME" vg_name)
@@ -122,14 +124,11 @@ luks_device_use()
     if [ "${LINE##* }" == "lvm" ]; then
       NAME=$(lvm_device_name "$NAME")
     fi
-    for RECORD in "${PARTITIONS[@]}"; do
-      if [ "${RECORD%%:*}" == "$NAME" ]; then
-        MNT=${RECORD#*:}
-        MNT=${MNT%%:*}
-        # a selected device can be without a mount point
-        SELECTED=yes
-      fi
-    done
+    if MOUNT=$(lvm_mount_point "$NAME"); then
+      MNT=$MOUNT
+      # a selected device can be without a mount point
+      SELECTED=yes
+    fi
     [ -n "$ARRAY" ] || ARRAY=$(luks_raid_of "$NAME")
   done
   if [ -n "$SELECTED" ]; then

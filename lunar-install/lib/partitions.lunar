@@ -225,16 +225,9 @@ partition_close_disk()
   if [ $STATUS != 0 ]; then
     # some of it can be closed
     if [ "$(partition_open_luks)" != "$OPEN" ]; then
-      NOTE="
-
-Some encrypted devices may be locked now (step Y)."
+      NOTE="Some encrypted devices may be locked now (step Y)."
     fi
-    # as luks_failed, which has no place for the note
-    $DIALOG --cr-wrap --msgbox "Closing what is on $1 failed:
-
-$(tail -n 8 <<< "$OUTPUT")
-
-The full output is in $LOG.$NOTE" 0 0
+    luks_failed "Closing what is on $1" "$OUTPUT" "$NOTE"
     partition_restore
   fi
   return $STATUS

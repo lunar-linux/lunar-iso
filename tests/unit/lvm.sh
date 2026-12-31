@@ -15,7 +15,7 @@ DIALOG="dlg
 --stdout"
 GB=1073741824
 
-for lib in dialogs storage filesystems lvm; do
+for lib in dialogs storage filesystems lvm partitions; do
   . "$HERE/../../lunar-install/lib/$lib.lunar" || exit 1
 done
 
@@ -143,6 +143,15 @@ wipefs()
 }
 blockdev() { of size "$2" || echo $GB; }
 blkid() { of blkid "${*: -1}"; }
+stat()
+{ # -Lc %Hr:%Lr DEV
+  case $3 in
+    /dev/lunar/home|/dev/mapper/lunar-home|/dev/dm-1|"$T/by-id") echo 253:1 ;;
+    /dev/lunar/root|/dev/dm-0) echo 253:0 ;;
+    /dev/dm-9) echo 253:9 ;;
+    *) return 1 ;;
+  esac
+}
 is_storage_member() { [[ $(blkid "$1") == *_member ]]; }
 storage_stack() { of stack "$1" | tr ' ' '\t' | grep . || printf '%s\tpart\n' "$1"; }
 storage_users() { of users "$1" || echo "$1 part"; }
@@ -518,9 +527,20 @@ lunar
 refused "a disk of the group" 'To take a disk out of a group, use the shell (vgreduce).' /dev/sda1
 echo "u1:lunar:$GB:0:1" > "$T/vg"
 refused "incomplete" "Volume group lunar is incomplete, a disk is missing. It can't be changed here."
-ln -s "$T/log" "$T/alias"
-PARTITIONS=( "$T/alias:/srv:ext4" )
-eq "another name of the same device" /srv "$(lvm_mount_point "$T/log")"
+
+# names step M takes, typed by hand
+for NAME in /dev/dm-1 "$T/by-id" /dev/mapper/lunar-home; do
+  for CHOICE in home 'Delete group'; do
+    lunar
+    PARTITIONS=( "$T/none:/srv:ext4" /dev/dm-9:/opt:ext4 "$NAME:/home:ext4:defaults:2::-F:yes" )
+    refused "$CHOICE, in step M as $NAME" \
+      'Volume home is selected in step M (/home). Unassign it there first.' "$CHOICE"
+  done
+  lvm_mount_point /dev/lunar/root > /dev/null; eq "root isn't $NAME" 1 $?
+done
+lunar
+PARTITIONS=( "$T/none:/srv:ext4" )
+lvm_mount_point "$T/other" > /dev/null; eq "devices that don't exist aren't the same" 1 $?
 lvm_mount_point '' > /dev/null; eq "no device has no mount point" 1 $?
 
 # ---------------------------------------------------------------- failures

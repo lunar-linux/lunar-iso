@@ -11,7 +11,7 @@ export IFS=$'\t\n'
 unset LC_ALL PASSPHRASE PASSPHRASE_KEYMAP KEYMAP
 FAILED=0
 
-for lib in dialogs storage block_devices filesystems luks; do
+for lib in dialogs storage block_devices filesystems luks lvm partitions; do
   . "$HERE/../../lunar-install/lib/$lib.lunar" || exit 1
 done
 
@@ -70,6 +70,20 @@ node_of()
       echo "/dev/mapper/${vg//-/--}-${lv//-/--}" ;;
     *) echo "$1" ;;
   esac
+}
+
+# The number of a device under any name: 253:N is /dev/dm-N, the Nth
+# device-mapper node of the tree. A link in $T counts as what it points to.
+stat()
+{
+  local path=$3
+  [ "$1 $2" = "-Lc %Hr:%Lr" ] || { echo "unexpected stat $*" >&2; return 9; }
+  [ ! -L "$path" ] || path=$(readlink "$path")
+  command awk -v n="$(node_of "$path")" '
+    seen[$2]++ { next }
+    { number = $2 ~ "^/dev/mapper/" ? "253:" dm++ : "8:" NR }
+    $2 == n || (number ~ /^253:/ && n == "/dev/dm-" substr(number, 5)) { print number; ok = 1; exit }
+    END { exit !ok }' "$T/tree"
 }
 
 walk()
@@ -694,6 +708,41 @@ echo '/dev/mapper/crypt0 /dev/md5 raid1' >> "$T/tree"
 RAIDARRAYS=( md5:1:/dev/mapper/crypt0: )
 PARTITIONS=( "/dev/md5:/srv:ext4:defaults:2::-F:yes" )
 refused "array on it selected" 'crypt0 is selected in step M (/srv). Unassign it there first.'
+opened
+# selected under another name: as step M takes it, typed by hand
+for NAME in /dev/dm-0 "$T/by-id"; do
+  ln -sfn /dev/mapper/crypt0 "$T/by-id"
+  opened
+  PARTITIONS=( "/dev/sda2:/boot:ext4:defaults:2::-F:yes" "$NAME:/:ext4:defaults:1::-F:yes" )
+  refused "selected as $NAME" 'crypt0 is selected in step M (/). Unassign it there first.'
+  PARTITIONS=( "$NAME::ext4:defaults:1::-F:yes" )
+  refused "selected as $NAME, no mount point" 'crypt0 is selected in step M. Unassign it there first.'
+  # a volume on it
+  opened
+  command sed 's/crypt0 crypt/lunar-v1 lvm/' "$T/tree" > "$T/new"
+  mv "$T/new" "$T/tree"
+  printf '%s\n' /dev/lunar/v1 > "$T/lv"
+  ln -sfn /dev/lunar/v1 "$T/by-id"
+  : > "$T/blkid"
+  block_devices rescan
+  eq "volume, not selected" '/dev/lunar/v1 = 100 MB, not encrypted: encrypt it' "$(entries /dev/lunar/v1)"
+  PARTITIONS=( "$NAME:/home:ext4:defaults:2::-F:yes" )
+  eq "volume selected as $NAME: not to be encrypted" "" "$(entries /dev/lunar/v1)"
+  echo '/dev/mapper/lunar-v1 crypto_LUKS' > "$T/blkid"
+  eq "locked volume selected as $NAME: not to be encrypted" "" "$(entries /dev/lunar/v1)"
+done
+# a partition, and one that isn't the selected device
+one_disk
+ln -sfn /dev/sda1 "$T/by-id"
+PARTITIONS=( "$T/by-id:/:ext4:defaults:1::-F:yes" )
+eq "partition selected under another name" '/dev/sda2 = 100 MB, not encrypted: encrypt it' \
+  "$(entries /dev/sda1 /dev/sda2)"
+opened
+echo '/dev/sda2 /dev/mapper/crypt1 crypt' >> "$T/tree"
+PARTITIONS=( /dev/dm-1:/:ext4:defaults:1::-F:yes "$T/none:/srv:ext4:defaults:2::-F:yes" )
+script /dev/sda1 Close cancel
+luks_setup
+eq "another device selected as /dev/dm-1" 'cryptsetup close crypt0' "$(changes)"
 opened
 # prepared for LVM, in no group
 echo '/dev/mapper/crypt0 LVM2_member' >> "$T/blkid"
