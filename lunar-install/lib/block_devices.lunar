@@ -19,7 +19,7 @@ _lsblk="lsblk
 
 block_devices()
 {
-  local N DEVICE
+  local N DEVICE RECORD MEMBER
   # superfunction to maintain, list, edit partitions and discs
   case $1 in
     init)
@@ -34,6 +34,25 @@ block_devices()
         # and store the checsum for later
         PROC_PARTITIONS_MD5="$(md5sum /proc/partitions)"
       fi
+      ;;
+    rescan)
+      # the content of a device can change without a change in /proc/partitions
+      unset PROC_PARTITIONS_MD5
+      block_devices init
+      for RECORD in "${PARTITIONS[@]}"; do
+        block_devices use ${RECORD%%:*}
+      done
+      for RECORD in "${RAIDARRAYS[@]}"; do
+        DEVICE=${RECORD%%:*}
+        # not started yet: raid_setup frees it after the start
+        if ! grep -qw "^$DEVICE" /proc/mdstat 2> /dev/null; then
+          block_devices add "/dev/$DEVICE:other:used"
+        fi
+        # a whole disk stays listed, also when its array runs
+        for MEMBER in $(echo "$RECORD" | cut -d: -f3,4 | tr ':,' '\t\t'); do
+          block_devices use $MEMBER
+        done
+      done
       ;;
     add)
       DEVICES=( ${DEVICES[@]} $2 )
@@ -78,7 +97,14 @@ block_devices()
 
 list_block_devices()
 {
-  local DEVICE TYPE FSTYPE TYPE_FILTER FSTYPE_FILTER
+  # lsblk repeats a device below each of its parents
+  { list_block_device_discs; list_block_device_others; } | awk '!seen[$0]++'
+}
+
+
+list_block_device_discs()
+{
+  local DEVICE TYPE TYPE_FILTER FSTYPE_FILTER
 
   TYPE_FILTER="dmraid"
   FSTYPE_FILTER="(iso9660|isw_raid_member|ddf_raid_member)"
@@ -89,25 +115,52 @@ list_block_devices()
       list_block_device_partitions $DEVICE
     fi
   done
-  # running md arrays, as the RAID step registers them; lsblk lists an
-  # array once below each member
-  $_lsblk NAME,TYPE | grep -E " (raid[0-9]+|linear)$" | cut -d' ' -f1 | sort -u | while read DEVICE; do
-    echo "$DEVICE:other"
-  done
 }
+
 
 list_block_device_partitions()
 {
-  local DEVICE TYPE FSTYPE FSTYPE_FILTER
-
-  FSTYPE_FILTER="(LVM2_member|crypto_LUKS|linux_raid_member|iso9660)"
+  local DEVICE TYPE
 
   $_lsblk NAME,TYPE $1 | grep "part$" | while IFS=$' \t\n' read DEVICE TYPE; do
-    if [[ ! "$($_lsblk FSTYPE $DEVICE)" =~ $FSTYPE_FILTER ]]; then
+    if [[ ! "$($_lsblk FSTYPE $DEVICE)" =~ iso9660 ]] && ! is_storage_member $DEVICE; then
       echo "$DEVICE:$TYPE"
     fi
   done
 }
+
+
+# running md arrays, as the RAID step registers them, opened LUKS devices and
+# logical volumes
+list_block_device_others()
+{
+  local LIST DEVICE
+
+  LIST=$($_lsblk NAME,TYPE)
+  {
+    grep -E " (raid[0-9]+|linear|crypt)$" <<< "$LIST" | cut -d' ' -f1
+    # lsblk also shows LVM's internal volumes and those of incomplete groups
+    if grep -q " lvm$" <<< "$LIST"; then
+      lvs --noheadings -o lv_path -S "lv_active=active && vg_missing_pv_count=0" 2>> "${LOG:-/dev/null}" | tr -d ' ' | grep .
+    fi
+  } | sort -u | while read DEVICE; do
+    if ! is_storage_member $DEVICE; then
+      echo "$DEVICE:other"
+    fi
+  done
+}
+
+
+# true when DEV is a part of LVM, LUKS or RAID, so not to be used by itself
+is_storage_member()
+{ # DEV
+  # prints nothing and fails for an empty device
+  case $(blkid -p -s TYPE -o value $1 2> /dev/null) in
+    LVM2_member|crypto_LUKS|linux_raid_member) return 0 ;;
+  esac
+  return 1
+}
+
 
 menu_list_devices()
 {

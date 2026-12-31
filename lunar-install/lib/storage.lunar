@@ -124,7 +124,7 @@ luks_format()
 # is incomplete, a line on stderr says so and the open still succeeds.
 luks_open()
 { # DEV, passphrase on stdin
-  local N=0 VG NAME
+  local N=0 VG NAME ABSENT
   [ -n "$1" ] || return 1
   while dmsetup info "crypt$N" > /dev/null 2>&1; do
     (( N++ ))
@@ -135,9 +135,11 @@ luks_open()
   VG=$(lvm_group_of "/dev/mapper/crypt$N")
   if [ -n "$VG" ]; then
     NAME=$(lvm_group_of "/dev/mapper/crypt$N" vg_name)
-    if [ "$(vgs --noheadings -o vg_missing_pv_count -S "vg_uuid=$VG" 2> /dev/null | tr -d ' ')" != "0" ]; then
+    # empty when the query fails
+    ABSENT=$(vgs --noheadings -o vg_missing_pv_count -S "vg_uuid=$VG" 2> /dev/null | tr -d ' ')
+    if [ -n "$ABSENT" ] && [ "$ABSENT" != "0" ]; then
       echo "Volume group $NAME is incomplete, its volumes were not activated." >&2
-    elif ! vgchange -ay -S "vg_uuid=$VG" >&2; then
+    elif [ -z "$ABSENT" ] || ! vgchange -ay -S "vg_uuid=$VG" >&2; then
       echo "Not all volumes of volume group $NAME could be activated." >&2
     fi
   fi
