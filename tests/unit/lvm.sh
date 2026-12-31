@@ -28,19 +28,24 @@ eq()
 }
 
 # ---------------------------------------------------------------- the model
-# vg:     "UUID:NAME:SIZE:FREE:MISSING" lines
+# vg:     "UUID:NAME:SIZE:FREE:MISSING:EXPORTED" lines
 # lv:     "GROUP_UUID UUID:NAME:SIZE:ACTIVE:PATH" lines
+# on:     "UUID POOL_UUID:ORIGIN_UUID" lines, what a volume in lv depends on
 # pv:     "GROUP_UUID DEV:SIZE" lines
 # free:   "DEV KIND" lines, unused devices of the installer's list
 # size:   "DEV BYTES" lines, 1 GB for others
 # blkid:  "DEV TYPE" lines
 # stack:  "DEV NAME TYPE" lines, what is below DEV, itself first
 # users:  "DEV NAME TYPE" lines, what is on DEV, itself last
+# wipefs: "DEV TYPE" lines, the signatures wipefs lists
 # fail:   a command line starting with this text fails
+# broken: reading commands (vgs, lvs, pvs) that fail
+# keep:   when it exists, removing does nothing and still succeeds
 reset()
 {
   local f
-  for f in calls vg lv pv free size blkid stack users fail answers shown log; do : > "$T/$f"; done
+  for f in calls vg lv on pv free size blkid wipefs stack users fail broken answers shown log; do : > "$T/$f"; done
+  rm -f "$T/keep" "$T/then-broken"
   PARTITIONS=()
   CONFIRM=on
 }
@@ -69,25 +74,72 @@ selected()
   echo "${sel#*=}"
 }
 
+works()
+{ # COMMAND
+  ! grep -qx "$1" "$T/broken" || { echo "$1 error" >&2; return 5; }
+}
+exported() { grep -q "^$1:.*:exported$" "$T/vg"; }
+drop() { sed "/$2/d" "$T/$1" > "$T/new"; mv "$T/new" "$T/$1"; }
+
+# As LVM does: success for a UUID that matches nothing, and lvs lists nothing
+# of an exported group.
 vgs()
 {
   local id=''
+  works vgs || return
   if [[ $* == *-S* ]]; then id=$(selected vg_uuid "$@") || return 5; fi
   grep "^$id" "$T/vg" | sed 's/^/  /'
+  return 0
 }
-lvs() { local id; id=$(selected vg_uuid "$@") && of lv "$id" | sed 's/^/  /'; }
+lvs()
+{
+  local id='' group record
+  works lvs || return
+  if [[ $* == *-S* ]]; then id=$(selected vg_uuid "$@") || return 5; fi
+  while IFS=' ' read -r group record; do
+    if exported "$group" || [ "${id:-$group}" != "$group" ]; then continue; fi
+    case $* in
+      *origin_uuid*) echo "  $(cut -d: -f1,2 <<< "$record"):$(of on "${record%%:*}" || echo :)" ;;
+      *) echo "  $record" ;;
+    esac
+  done < "$T/lv"
+}
 pvs()
 {
   local id
+  works pvs || return
   if [[ $* == *-S* ]]; then
-    id=$(selected vg_uuid "$@") && of pv "$id" | sed 's/^/  /'
+    id=$(selected vg_uuid "$@") || return 5
+    of pv "$id" | sed 's/^/  /'
   else
     awk -v d="${*: -1}" '{ split($2, a, ":") } a[1] == d { print "  " $1 }' "$T/pv"
   fi
+  return 0
 }
-for cmd in vgcreate vgextend vgremove lvcreate lvremove pvremove wipefs; do
+for cmd in vgcreate vgextend lvcreate pvremove; do
   eval "$cmd() { called $cmd \"\$@\"; }"
 done
+vgremove()
+{
+  local id
+  called vgremove "$@" || return
+  id=$(selected vg_uuid "$@") || return 5
+  if ! exported "$id" && [ ! -e "$T/keep" ]; then drop vg "^$id:"; fi
+  # the next lookup fails
+  if [ -e "$T/then-broken" ]; then echo vgs > "$T/broken"; fi
+}
+lvremove()
+{
+  local id
+  called lvremove "$@" || return
+  id=$(selected lv_uuid "$@") || return 5
+  [ -e "$T/keep" ] || drop lv " $id:"
+}
+wipefs()
+{
+  if [ "$1" == -n ]; then of wipefs "${*: -1}"; return 0; fi
+  called wipefs "$@"
+}
 blockdev() { of size "$2" || echo $GB; }
 blkid() { of blkid "${*: -1}"; }
 is_storage_member() { [[ $(blkid "$1") == *_member ]]; }
@@ -267,6 +319,15 @@ answer lunar 'Add disk' /dev/sda2 yes
 lvm_setup
 eq "add a disk" $'wipefs -a /dev/sda2\nvgextend -y --devices /dev/sda1 --devices /dev/sda2 lunar /dev/sda2\nblock_devices rescan' "$(calls)"
 
+# conflicting signatures: blkid says nothing
+lunar
+printf '/dev/sda2 %s\n' vfat vfat ext4 > "$T/wipefs"
+answer lunar 'Add disk' /dev/sda2 no
+lvm_setup
+eq "silent blkid: question" 'yesno defaultno: /dev/sda2 contains a vfat filesystem. Adding it to a volume group erases everything on it. Continue?' \
+  "$(grep ^yesno "$T/shown")"
+eq "silent blkid: No" "" "$(calls)"
+
 MIXED='yesno defaultno: Part of volume group lunar would not be encrypted. Continue?'
 for ENCRYPTED in /dev/sda1 /dev/sda2 both none; do
   lunar
@@ -340,12 +401,15 @@ for CONFIRM_CASE in on off; do
 done
 answer lunar home yes
 lvm_setup
+eq "delete a volume: no message" "" "$(grep ^msgbox "$T/shown")"
 eq "delete a volume" $'lvremove -y -S lv_uuid=l2\nblock_devices rescan' "$(calls)"
 lunar
 echo "u1 /dev/sdb1:$GB" >> "$T/pv"
 answer lunar 'Delete group' yes
 lvm_setup
 eq "delete a group" $'vgremove -y -S vg_uuid=u1\npvremove -y /dev/sda1 /dev/sdb1\nblock_devices rescan' "$(calls)"
+eq "delete a group: no message" "" "$(grep ^msgbox "$T/shown")"
+lunar
 : > "$T/lv"
 answer lunar 'Delete group' no
 : > "$T/shown"
@@ -370,6 +434,73 @@ for CHOICE in home 'Delete group'; do
   refused "$CHOICE, in step M" \
     'Volume home is selected in step M (/home). Unassign it there first.' "$CHOICE"
 done
+
+# a pool with thin volumes, one of them a snapshot of another; an origin with
+# a snapshot; a volume outside the pool that a thin volume is based on
+family()
+{
+  lunar
+  printf "u1 %s:$GB:active:%s\n" pl:pool '' t1:thin1 /dev/lunar/thin1 t2:Thin2 /dev/lunar/Thin2 \
+    or:origin /dev/lunar/origin sn:snap /dev/lunar/snap ex:ext /dev/lunar/ext \
+    t3:based /dev/lunar/based > "$T/lv"
+  printf '%s\n' 't1 pl:' 't2 pl:t1' 'sn :or' 't3 pl:ex' > "$T/on"
+}
+OTHERS='is used by other volumes:'
+while IFS='|' read -r name uuid users; do
+  family
+  refused "delete $name" "Volume $name $OTHERS $users. Delete them first." "$name"
+  lvm_remove_volume "$uuid" < /dev/null 2> "$T/err"; eq "remove $name: fails" 1 $?
+  eq "remove $name: says why" "It is used by other volumes: $users." "$(cat "$T/err")"
+  eq "remove $name: nothing done" "" "$(calls)"
+done << 'ROWS'
+pool|pl|Thin2, based, thin1
+origin|or|snap
+ext|ex|based
+ROWS
+family
+echo 'sn :t1' >> "$T/on"
+sed '/^sn :or/d' "$T/on" > "$T/new"; mv "$T/new" "$T/on"
+refused "a thin volume with a snapshot outside the pool" "Volume thin1 $OTHERS snap. Delete them first." thin1
+for CASE in thin1:t1 Thin2:t2 snap:sn based:t3; do
+  family
+  answer lunar "${CASE%:*}" yes
+  lvm_setup
+  eq "delete ${CASE%:*}" "lvremove -y -S lv_uuid=${CASE#*:}"$'\nblock_devices rescan' "$(calls)"
+done
+family
+answer lunar 'Delete group' yes
+lvm_setup
+eq "a group with a pool: question" 'yesno defaultno: Delete volume group lunar with its volumes Thin2, based, ext, origin, pool, snap, thin1 and everything on them?' \
+  "$(grep -E '^(msgbox|yesno)' "$T/shown")"
+eq "a group with a pool" $'vgremove -y -S vg_uuid=u1\npvremove -y /dev/sda1\nblock_devices rescan' "$(calls)"
+family
+PARTITIONS=( /dev/lunar/thin1:/srv:ext4 )
+refused "a thin volume in step M" 'Volume thin1 is selected in step M (/srv). Unassign it there first.' 'Delete group'
+refused "its pool" "Volume pool $OTHERS Thin2, based, thin1. Delete them first." pool
+
+# a lookup that fails isn't "nothing there"
+lunar
+echo lvs > "$T/broken"
+lvm_delete_volume "l2:home:$GB:active:/dev/lunar/home"
+eq "failed lookup, volume" "msgbox: The volumes that use home could not be determined, so it was not deleted. See $LOG." "$(shown)"
+lvm_remove_volume l2 < /dev/null 2> /dev/null; eq "failed lookup: remove fails" 1 $?
+eq "failed lookup, volume: nothing done" "" "$(calls)"
+refused "failed lookup, group" "The volumes of volume group lunar could not be determined, so it was not deleted. See $LOG." 'Delete group'
+lunar
+lvm_remove_volume gone < /dev/null 2> /dev/null; eq "a volume LVM doesn't list" 1 $?
+eq "a volume LVM doesn't list: nothing done" "" "$(calls)"
+
+EXPORTED="Volume group lunar is exported. It can't be changed here."
+lunar
+echo "u1:lunar:$GB:0:0:exported" > "$T/vg"
+refused "exported" "$EXPORTED"
+: > "$T/shown"
+lvm_delete_group u1 lunar
+eq "exported with the menu open" "msgbox: $EXPORTED" "$(shown)"
+lvm_remove_group u1 < /dev/null 2> "$T/err"; eq "remove an exported group: fails" 1 $?
+eq "remove an exported group: message" "The group was not removed." "$(cat "$T/err")"
+eq "remove an exported group: no pvremove" "vgremove -y -S vg_uuid=u1" "$(calls)"
+
 lunar
 refused "a disk of the group" 'To take a disk out of a group, use the shell (vgreduce).' /dev/sda1
 echo "u1:lunar:$GB:0:1" > "$T/vg"
@@ -397,7 +528,44 @@ failure vgextend 'Adding a disk to volume group lunar' 'Add disk' /dev/sda2
 failure lvcreate 'Creating volume new' 'New volume' new 2
 failure lvremove 'Deleting volume home' home yes
 failure vgremove 'Deleting volume group lunar' 'Delete group' yes
-failure pvremove 'Deleting volume group lunar' 'Delete group' yes
+
+# LVM reports success but removed nothing
+for CASE in 'home|volume home|The volume was not removed.' 'Delete group|volume group lunar|The group was not removed.'; do
+  IFS='|' read -r CHOICE WHAT WHY <<< "$CASE"
+  lunar
+  : > "$T/keep"
+  answer lunar "$CHOICE" yes
+  lvm_setup
+  eq "$WHAT stays: message" "msgbox: Deleting $WHAT failed:
+$WHY
+The full output is in $LOG." "$(sed -n '/^msgbox/,/^The full/p' "$T/shown")"
+  eq "$WHAT stays: no pvremove" "" "$(grep pvremove "$T/calls")"
+done
+lunar
+: > "$T/then-broken"
+lvm_remove_group u1 < /dev/null 2> /dev/null; eq "unknown whether the group is gone" 1 $?
+eq "unknown whether the group is gone: no pvremove" "vgremove -y -S vg_uuid=u1" "$(calls)"
+
+lunar
+echo pvremove > "$T/fail"
+answer lunar 'Delete group' yes
+lvm_setup
+eq "pvremove fails: message" "msgbox: Deleting volume group lunar failed:
+$(seq 3 9 | sed 's/^/pvremove error /')
+The group is deleted, but its disks could not be cleared.
+The full output is in $LOG." "$(sed -n '/^msgbox/,/^The full/p' "$T/shown")"
+
+# without the disks of the group its name could mean another group
+for BROKEN in pvs none; do
+  lunar
+  if [ $BROKEN == none ]; then : > "$T/pv"; else echo pvs > "$T/broken"; fi
+  for CASE in 'lvm_create_volume u1 lunar new -L 1g' 'lvm_extend_group u1 lunar /dev/sda2' 'lvm_remove_group u1'; do
+    IFS=' ' read -r -a COMMAND <<< "$CASE"
+    "${COMMAND[@]}" < /dev/null 2> "$T/err"; eq "$CASE without disks ($BROKEN) fails" 1 $?
+    eq "$CASE without disks ($BROKEN): message" "The disks of the group could not be found." "$(cat "$T/err")"
+  done
+  eq "without disks ($BROKEN): nothing done" "" "$(calls)"
+done
 
 for f in lvm_wipe lvm_remove_volume lvm_remove_group; do
   reset

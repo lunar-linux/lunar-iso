@@ -486,5 +486,36 @@ printf '%s\n' '/dev/sda /dev/sda1 part' '/dev/sda1 /dev/mapper/lunar-root lvm' >
 err=$(storage_close_disk /dev/sda 2>&1); eq "unknown group" 1 $?
 eq "unknown group: message" '/dev/mapper/lunar-root is still open.' "$err"
 
+# --------------------------------------------------------- storage_content
+# blkid knows one signature, or prints nothing and fails; wipefs lists all
+content()
+( # BLKID WIPEFS...
+  BLKID=$1
+  shift
+  WIPEFS=( "$@" )
+  blkid() { local IFS=' '; echo "blkid $*" >> "$T/content"; [ -n "$BLKID" ] || return "${STATUS:-2}"; echo "$BLKID"; }
+  wipefs() { local IFS=' '; echo "wipefs $*" >> "$T/content"; [ ${#WIPEFS[@]} == 0 ] || printf '%s\n' "${WIPEFS[@]}"; }
+  : > "$T/content"
+  storage_content /dev/sdx1
+)
+eq "content: one filesystem" ext4 "$(content ext4 vfat ext4)"
+eq "content: blkid is enough" "blkid -p -s TYPE -o value /dev/sdx1" "$(cat "$T/content")"
+eq "content: RAID member" linux_raid_member "$(content linux_raid_member linux_raid_member)"
+eq "content: empty" "" "$(content '')"
+eq "content: only reads" "blkid -p -s TYPE -o value /dev/sdx1
+wipefs -n --noheadings -O TYPE /dev/sdx1" "$(cat "$T/content")"
+eq "content: conflicting filesystems, one line" vfat "$(content '' vfat vfat ext4)"
+eq "content: filesystem over LUKS" ext4 "$(content '' crypto_LUKS crypto_LUKS ext4)"
+eq "content: filesystem over a partition table" ext4 "$(content '' PMBR gpt gpt dos ext4)"
+# blkid isn't silent about LUKS with a filesystem in it
+eq "content: filesystem over LUKS that blkid names" ext4 "$(content crypto_LUKS crypto_LUKS ext4)"
+eq "content: LUKS that only blkid finds" crypto_LUKS "$(content crypto_LUKS)"
+eq "content: LUKS over a partition table" crypto_LUKS "$(content '' dos crypto_LUKS)"
+eq "content: only LUKS, one line" crypto_LUKS "$(content '' crypto_LUKS crypto_LUKS)"
+# blkid succeeds without a type then
+eq "content: only a partition table" dos "$(STATUS=0; content '' dos)"
+: > "$T/content"
+eq "content: no device" "" "$(storage_content '' 2> /dev/null)"
+
 [ $FAILED = 0 ] && echo "PASS"
 exit $FAILED

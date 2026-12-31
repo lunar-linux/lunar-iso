@@ -18,23 +18,49 @@
 # The LVM screen (step G). Two groups can share a name, so a group is always
 # selected by its UUID; the name is only shown.
 
-# UUID:NAME:SIZE:FREE:MISSING_DISKS of all groups, or of the one with UUID
+# UUID:NAME:SIZE:FREE:MISSING_DISKS:EXPORTED of all groups, or of the one with
+# UUID; EXPORTED is "exported" or empty
 lvm_groups()
 { # [UUID]
   local SELECT=()
   [ -z "$1" ] || SELECT=( -S "vg_uuid=$1" )
   vgs --noheadings --units b --nosuffix --separator : \
-    -o vg_uuid,vg_name,vg_size,vg_free,vg_missing_pv_count \
+    -o vg_uuid,vg_name,vg_size,vg_free,vg_missing_pv_count,vg_exported \
     "${SELECT[@]}" 2>> "$LOG" | tr -d ' ' | LC_ALL=C sort -t: -k2,2
 }
 
 
-# UUID:NAME:SIZE:ACTIVE:PATH of the volumes in a group
+# UUID:NAME:SIZE:ACTIVE:PATH of the volumes in a group; fails when lvs does.
+# LVM lists none, without an error, when the group is exported.
 lvm_volumes()
 { # GROUP_UUID
   lvs --noheadings --units b --nosuffix --separator : \
     -o lv_uuid,lv_name,lv_size,lv_active,lv_path \
     -S "vg_uuid=$1" 2>> "$LOG" | tr -d ' ' | LC_ALL=C sort -t: -k2,2
+  return "${PIPESTATUS[0]}"
+}
+
+
+# Names of the volumes that lvremove would delete together with this one: the
+# thin volumes of a pool, the snapshots of an origin, and thin volumes based on
+# a volume outside their pool. A thin snapshot of a thin volume is independent.
+# Fails when that isn't known.
+lvm_volume_users()
+{ # UUID
+  local LIST
+  LIST=$(lvs --noheadings --separator : -o lv_uuid,lv_name,pool_lv_uuid,origin_uuid) || return 1
+  tr -d ' ' <<< "$LIST" | LC_ALL=C sort -t: -k2,2 |
+    awk -F: -v uuid="$1" '
+      { name[NR] = $2; pool[NR] = $3; origin[NR] = $4 }
+      $1 == uuid { found = 1; thin = ($3 != "") }
+      END {
+        if (uuid == "" || !found) exit 1
+        for (n = 1; n <= NR; n++)
+          if (pool[n] == uuid || (origin[n] == uuid && !(thin && pool[n] != ""))) {
+            printf "%s%s", separator, name[n]
+            separator = ", "
+          }
+      }'
 }
 
 
@@ -67,6 +93,17 @@ lvm_mount_point()
     fi
   done
   return 1
+}
+
+
+# why a group can't be changed, or nothing
+lvm_group_problem()
+{ # NAME MISSING_DISKS EXPORTED
+  if [ "$2" != "0" ]; then
+    echo "Volume group $1 is incomplete, a disk is missing. It can't be changed here."
+  elif [ -n "$3" ]; then
+    echo "Volume group $1 is exported. It can't be changed here."
+  fi
 }
 
 
@@ -184,40 +221,75 @@ lvm_create_group()
 
 
 # vgextend and lvcreate take a group only by name. With just its own disks
-# visible to them, that can't be another group with the same name.
-lvm_extend_group()
-{ # GROUP_UUID NAME DEV...
-  local DEV VISIBLE=()
-  for DEV in $(lvm_disks "$1" | cut -d: -f1) "${@:3}"; do
+# visible to them, that can't be another group with the same name. Sets VISIBLE
+# of the caller; fails without disks, as every disk would be visible then.
+lvm_only_disks()
+{ # GROUP_UUID [NEW_DEV...]
+  local DEV DISKS
+  DISKS=$(lvm_disks "$1" | cut -d: -f1)
+  if [ -z "$DISKS" ]; then
+    echo "The disks of the group could not be found." >&2
+    return 1
+  fi
+  VISIBLE=()
+  for DEV in $DISKS "${@:2}"; do
     VISIBLE+=( --devices "$DEV" )
   done
-  lvm_wipe "${@:3}" && vgextend -y "${VISIBLE[@]}" "${@:2}"
+}
+
+
+lvm_extend_group()
+{ # GROUP_UUID NAME DEV...
+  local VISIBLE
+  lvm_only_disks "$1" "${@:3}" && lvm_wipe "${@:3}" &&
+    vgextend -y "${VISIBLE[@]}" "${@:2}"
 }
 
 
 lvm_create_volume()
 { # GROUP_UUID GROUP NAME SIZE_OPTION SIZE
-  local DEV VISIBLE=()
-  for DEV in $(lvm_disks "$1" | cut -d: -f1); do
-    VISIBLE+=( --devices "$DEV" )
-  done
-  lvcreate -y -W y "${VISIBLE[@]}" "$4" "$5" -n "$3" "$2"
+  local VISIBLE
+  lvm_only_disks "$1" && lvcreate -y -W y "${VISIBLE[@]}" "$4" "$5" -n "$3" "$2"
 }
 
 
+# lvremove and vgremove with -S succeed also when they remove nothing, so look
+# afterwards.
 lvm_remove_volume()
 { # UUID
-  [ -n "$1" ] && lvremove -y -S "lv_uuid=$1"
+  local USERS LEFT
+  [ -n "$1" ] || return 1
+  USERS=$(lvm_volume_users "$1") || return 1
+  if [ -n "$USERS" ]; then
+    echo "It is used by other volumes: $USERS." >&2
+    return 1
+  fi
+  lvremove -y -S "lv_uuid=$1" || return
+  if ! LEFT=$(lvs --noheadings -o lv_uuid) || [[ $LEFT == *"$1"* ]]; then
+    echo "The volume was not removed." >&2
+    return 1
+  fi
 }
 
 
 lvm_remove_group()
 { # UUID
-  local DISKS
+  local DISKS LEFT
   [ -n "$1" ] || return 1
   DISKS=( $(lvm_disks "$1" | cut -d: -f1) )
-  [ ${#DISKS[@]} -gt 0 ] || return 1
-  vgremove -y -S "vg_uuid=$1" && pvremove -y "${DISKS[@]}"
+  if [ ${#DISKS[@]} == 0 ]; then
+    echo "The disks of the group could not be found." >&2
+    return 1
+  fi
+  vgremove -y -S "vg_uuid=$1" || return
+  if ! LEFT=$(vgs --noheadings -o vg_uuid -S "vg_uuid=$1") || [ -n "$LEFT" ]; then
+    echo "The group was not removed." >&2
+    return 1
+  fi
+  if ! pvremove -y "${DISKS[@]}"; then
+    echo "The group is deleted, but its disks could not be cleared." >&2
+    return 1
+  fi
 }
 
 
@@ -253,7 +325,7 @@ lvm_select_disks()
   fi
 
   for DEV in "${DISKS[@]}"; do
-    TYPE=$(blkid -p -s TYPE -o value "$DEV" 2>> "$LOG")
+    TYPE=$(storage_content "$DEV" 2>> "$LOG")
     case $TYPE in
       '') continue ;;
       ext[234]|xfs) ARTICLE=an ;;
@@ -331,9 +403,16 @@ lvm_new_volume()
 
 lvm_delete_volume()
 { # RECORD of lvm_volumes
-  local UUID NAME SIZE ACTIVE DEV PROBLEM
+  local UUID NAME SIZE ACTIVE DEV PROBLEM USERS
   IFS=: read -r UUID NAME SIZE ACTIVE DEV <<< "$1"
   PROBLEM=$(lvm_volume_problem "$NAME" "$ACTIVE" "$DEV")
+  if [ -z "$PROBLEM" ]; then
+    if ! USERS=$(lvm_volume_users "$UUID" 2>> "$LOG"); then
+      PROBLEM="The volumes that use $NAME could not be determined, so it was not deleted. See $LOG."
+    elif [ -n "$USERS" ]; then
+      PROBLEM="Volume $NAME is used by other volumes: $USERS. Delete them first."
+    fi
+  fi
   if [ -n "$PROBLEM" ]; then
     msgbox "$PROBLEM"
   elif lvm_ask "Delete volume $NAME ($(nice_size "$SIZE")) and everything on it?"; then
@@ -344,8 +423,19 @@ lvm_delete_volume()
 
 lvm_delete_group()
 { # GROUP_UUID GROUP
-  local RECORD UUID NAME SIZE ACTIVE DEV PROBLEM NAMES='' QUESTION
-  for RECORD in $(lvm_volumes "$1"); do
+  local RECORD UUID NAME SIZE FREE MISSING EXPORTED ACTIVE DEV PROBLEM VOLUMES NAMES='' QUESTION
+  # again: it can have changed while the menu was open
+  IFS=: read -r UUID NAME SIZE FREE MISSING EXPORTED <<< "$(lvm_groups "$1")"
+  if [ -z "$UUID" ] || ! VOLUMES=$(lvm_volumes "$1"); then
+    PROBLEM="The volumes of volume group $2 could not be determined, so it was not deleted. See $LOG."
+  else
+    PROBLEM=$(lvm_group_problem "$2" "$MISSING" "$EXPORTED")
+  fi
+  if [ -n "$PROBLEM" ]; then
+    msgbox "$PROBLEM"
+    return
+  fi
+  for RECORD in $VOLUMES; do
     IFS=: read -r UUID NAME SIZE ACTIVE DEV <<< "$RECORD"
     PROBLEM=$(lvm_volume_problem "$NAME" "$ACTIVE" "$DEV")
     if [ -n "$PROBLEM" ]; then
@@ -367,14 +457,15 @@ lvm_delete_group()
 
 lvm_group_menu()
 { # GROUP_UUID
-  local RECORD UUID NAME SIZE FREE MISSING VOLUMES ITEMS CHOICE
+  local RECORD UUID NAME SIZE FREE MISSING EXPORTED PROBLEM VOLUMES ITEMS CHOICE
   while true; do
     RECORD=$(lvm_groups "$1")
     # deleted
     [ -n "$RECORD" ] || return
-    IFS=: read -r UUID NAME SIZE FREE MISSING <<< "$RECORD"
-    if [ "$MISSING" != "0" ]; then
-      msgbox "Volume group $NAME is incomplete, a disk is missing. It can't be changed here."
+    IFS=: read -r UUID NAME SIZE FREE MISSING EXPORTED <<< "$RECORD"
+    PROBLEM=$(lvm_group_problem "$NAME" "$MISSING" "$EXPORTED")
+    if [ -n "$PROBLEM" ]; then
+      msgbox "$PROBLEM"
       return
     fi
     ITEMS=()
@@ -411,13 +502,13 @@ lvm_group_menu()
 
 lvm_setup()
 {
-  local GROUPS_FOUND RECORD UUID NAME SIZE FREE MISSING TAG N UUIDS ITEMS CHOICE
+  local GROUPS_FOUND RECORD UUID NAME SIZE FREE MISSING EXPORTED TAG N UUIDS ITEMS CHOICE
   while true; do
     GROUPS_FOUND=$(lvm_groups)
     UUIDS=()
     ITEMS=()
     for RECORD in $GROUPS_FOUND; do
-      IFS=: read -r UUID NAME SIZE FREE MISSING <<< "$RECORD"
+      IFS=: read -r UUID NAME SIZE FREE MISSING EXPORTED <<< "$RECORD"
       TAG=$NAME
       # tell groups with the same name apart by their first disk
       if [ "$(cut -d: -f2 <<< "$GROUPS_FOUND" | grep -cxF -- "$NAME")" != "1" ]; then

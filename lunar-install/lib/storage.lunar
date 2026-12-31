@@ -82,6 +82,35 @@ storage_stack()
 }
 
 
+# The type of what is on DEV as one word, or nothing. Only to name the content
+# in a question: a leftover signature can win, so never decide with it whether
+# DEV is a locked LUKS device.
+storage_content()
+{ # DEV
+  local TYPE
+  [ -n "$1" ] || return 1
+  TYPE=$(blkid -p -s TYPE -o value "$1")
+  # blkid prints nothing for conflicting signatures or only a partition table,
+  # and only LUKS when there is also a filesystem
+  if [ -n "$TYPE" ] && [ "$TYPE" != "crypto_LUKS" ]; then
+    echo "$TYPE"
+    return
+  fi
+  wipefs -n --noheadings -O TYPE "$1" | awk -v luks="$TYPE" '
+    $1 == "" { next }
+    $1 == "crypto_LUKS" { luks = $1; next }
+    $1 ~ /^(PMBR|gpt|dos|mac|bsd|sun|sgi|atari|aix|ultrix|unixware|solaris_x86)$/ {
+      if (table == "") table = $1
+      next
+    }
+    other == "" { other = $1 }
+    END {
+      if (other == "") other = (luks != "" ? luks : table)
+      if (other != "") print other
+    }'
+}
+
+
 passphrase_problem()
 { # TEXT
   # bytes, not characters of the locale
