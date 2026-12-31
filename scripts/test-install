@@ -80,6 +80,26 @@
 #               vfat /boot; the test then adds the EFI system partition as
 #               /boot. With -r, md0 is formatted as FS. Checks that / is FS
 #               and that the swap file is active. SCSI disks only
+#   -L LAYOUT   the guided layout to pick in the installer instead of plain
+#               partitions: lvm (/ and swap are volumes of the group lunar),
+#               encrypted (/ with its swap file on LUKS) or encrypted-lvm
+#               (the group lunar on LUKS). Checks what / and swap are on, the
+#               active volumes and /etc/crypttab. With LUKS the test enters
+#               the passphrase once at boot, on the serial console with grub2
+#               and on the VGA console (through the VM's monitor) with
+#               systemd-boot; a second question fails the test
+#   -M SCENARIO partitions made by hand, through the guest agent in the live
+#               system, and set up in the installer's own steps, with the
+#               passphrase and the checks as with -L. SCSI disks only:
+#                 home   / on a plain partition, /home on LUKS
+#                 raid   with -r 2: md0, LUKS on it and the group lunar with
+#                        the volume root on that. With BIOS /boot is a third
+#                        partition of the first disk
+#                 keep   a reinstall: / and /home are LUKS partitions with
+#                        the same passphrase, made before the installation. /
+#                        is formatted, /home is kept, and a file in it must
+#                        still be there afterwards. With BIOS /boot is a
+#                        fourth partition
 #   -x N        with -r, after the checks pass: remove member disk N (0 is
 #               the first, with /boot under UEFI) from the VM, boot again
 #               and check that the system comes up with md0 active but
@@ -102,7 +122,8 @@
 # system state, the mounts, swap, merged /usr and failed units. Swap must
 # be active and / must be ext4 (or the -f filesystem). On a merged /usr,
 # /usr/sbin must be a symlink to bin and systemd must not report the
-# system as tainted unmerged-usr or unmerged-bin.
+# system as tainted unmerged-usr or unmerged-bin. With -L and -M also what
+# is below / and /home, the LVM volumes, /etc/crypttab and the kept file.
 #
 # When the test fails, whatever phase it is in, the output ends with what
 # the guest's own journal says (through the guest agent of the system that
@@ -113,17 +134,18 @@
 # there is of a system that hangs before it writes to the serial console.
 #
 # Exit status: 0 when the installed system boots from the disk (root on
-# /dev/sda, or /dev/nvme0n1 with -n; no live boot options) and systemd
+# /dev/sda, or /dev/nvme0n1 with -n, or the volume or LUKS device on it with
+# -L and -M; no live boot options) and systemd
 # reports "running"; 1 otherwise.
 #
 set -o pipefail
 
 HOST=qemu VMID='' WORK='' DISK_STORAGE=local-lvm ISO_STORAGE=local BRIDGE=vmbr0 VLAN=210 MEM=2048 CORES=2
-DISK_GB=10 UEFI='' GRUB_UEFI='' NVME='' ROOTFS='' RAID='' LEVEL=1 DEGRADE='' BREAKBOOT='' PASSWORD=lunar-test TRANSFER_MIN=60 TOTAL_MIN=45 KEEP='' LOG=''
+DISK_GB=10 UEFI='' GRUB_UEFI='' NVME='' ROOTFS='' RAID='' LEVEL=1 DEGRADE='' BREAKBOOT='' LAYOUT='' LAYOUT_SET='' SCENARIO='' SCENARIO_SET='' PASSWORD=lunar-test TRANSFER_MIN=60 TOTAL_MIN=45 KEEP='' LOG=''
 
 usage() { sed -n '3,/^set -o/p' "$0" | sed -e '/^set -o/d' -e 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
-while getopts "H:i:w:s:S:b:v:m:c:d:ugnr:l:f:x:Bp:t:T:ko:h" opt; do
+while getopts "H:i:w:s:S:b:v:m:c:d:ugnr:l:f:L:M:x:Bp:t:T:ko:h" opt; do
   case $opt in
     H) HOST=$OPTARG ;;
     i) VMID=$OPTARG ;;
@@ -141,6 +163,8 @@ while getopts "H:i:w:s:S:b:v:m:c:d:ugnr:l:f:x:Bp:t:T:ko:h" opt; do
     r) RAID=$OPTARG ;;
     l) LEVEL=$OPTARG ;;
     f) ROOTFS=$OPTARG ;;
+    L) LAYOUT=$OPTARG LAYOUT_SET=1 ;;
+    M) SCENARIO=$OPTARG SCENARIO_SET=1 ;;
     x) DEGRADE=$OPTARG ;;
     B) BREAKBOOT=1 ;;
     p) PASSWORD=$OPTARG ;;
@@ -176,6 +200,23 @@ if [ -n "$ROOTFS" ]; then
   esac
   [ -z "$NVME" ] || die "-f works with SCSI disks only for now"
 fi
+[ -z "$LAYOUT_SET" ] || [ -z "$SCENARIO_SET" ] || die "-L and -M don't go together"
+if [ -n "$LAYOUT_SET" ]; then
+  case $LAYOUT in
+    lvm|encrypted|encrypted-lvm) ;;
+    *) die "-L takes lvm, encrypted or encrypted-lvm" ;;
+  esac
+  [ -z "$RAID" ] && [ -z "$ROOTFS" ] || die "-L doesn't go with -r or -f: the guided layouts take one disk and ext4"
+fi
+if [ -n "$SCENARIO_SET" ]; then
+  case $SCENARIO in
+    home|keep) [ -z "$RAID" ] || die "-M $SCENARIO doesn't go with -r" ;;
+    raid) [ "$RAID" = 2 ] || die "-M raid needs -r 2" ;;
+    *) die "-M takes home, raid or keep" ;;
+  esac
+  [ -z "$ROOTFS" ] && [ -z "$NVME" ] || die "-M doesn't go with -f or -n"
+  [ -z "$BREAKBOOT" ] && [ -z "$DEGRADE" ] || die "-M doesn't go with -B or -x"
+fi
 if [ -n "$BREAKBOOT" ]; then
   [ -n "$RAID" ] && [ -z "$UEFI" ] || die "-B needs -r and BIOS"
   [ -z "$DEGRADE" ] || die "-B and -x don't go together"
@@ -196,6 +237,36 @@ LOADER=grub2
 [ -z "$UEFI" ] || [ -n "$GRUB_UEFI" ] || LOADER=systemd
 NDISKS=${RAID:-1}
 
+# -L and -M: the LUKS passphrase, for the installer and at boot. Lower case
+# letters and digits, which are key names of the VM monitor's sendkey. Empty
+# when the installed system asks for none
+PASSPHRASE=lunartest1
+[ -n "$SCENARIO" ] || [[ $LAYOUT == encrypted* ]] || PASSPHRASE=''
+# What the installed system must have. ROOT_ON: what / is on, empty for a
+# partition of the installed disk (or md0). CRYPTTAB: its lines, joined with
+# ";", without the UUIDs and discard, which depends on the disk. SWAP_ON,
+# VOLUMES: the active swap and logical volumes. GROUP_DISK: what the volume
+# group is on, empty for a partition
+ROOT_ON='' CRYPTTAB='' SWAP_ON=/swapfile VOLUMES='' GROUP_DISK='' HOME_ON=''
+case $LAYOUT$SCENARIO in
+  lvm|encrypted-lvm)
+    ROOT_ON=/dev/mapper/lunar-root SWAP_ON=/dev/mapper/lunar-swap VOLUMES="lunar/root lunar/swap" ;;
+  raid)
+    ROOT_ON=/dev/mapper/lunar-root VOLUMES=lunar/root ;;
+  encrypted|keep)
+    ROOT_ON=/dev/mapper/crypt0 ;;
+esac
+case $LAYOUT$SCENARIO in
+  encrypted*|raid|keep) CRYPTTAB="crypt0 UUID= none luks,x-initrd.attach" ;;
+  home) CRYPTTAB="crypt0 UUID= none luks" HOME_ON=/dev/mapper/crypt0 ;;
+esac
+case $LAYOUT$SCENARIO in
+  encrypted-lvm|raid) GROUP_DISK=/dev/mapper/crypt0 ;;
+  keep) CRYPTTAB+=";crypt1 UUID= none luks" HOME_ON=/dev/mapper/crypt1 ;;
+esac
+# keep: the file that must survive the reinstall, and what is in it
+MARKER_FILE=lunar-test-marker MARKER="kept by the reinstall"
+
 # ================================================================ hosts
 # Each host provides:
 #   be_check            the tools are there
@@ -211,6 +282,8 @@ NDISKS=${RAID:-1}
 #   GUEST               command prefix that runs a command through the
 #                       guest agent and prints qm-style JSON
 #   AGENT_PING          command that succeeds when the agent answers
+#   MONITOR             shell code that runs $1 as a command of the VM's
+#                       (human) monitor, such as "sendkey a"
 
 # ---------------------------------------------------------------- proxmox
 proxmox_check() {
@@ -241,6 +314,7 @@ proxmox_create() {
   SERIAL=/var/run/qemu-server/$VMID.serial0
   GUEST="qm guest exec $VMID"
   AGENT_PING="qm agent $VMID ping"
+  MONITOR="echo \"\$1\" | qm monitor $VMID"
 
   local firmware=(--bios seabios)
   [ -z "$UEFI" ] ||
@@ -344,6 +418,7 @@ qemu_create() {
   SERIAL=$WORK/serial.sock
   GUEST="python3 $DRIVER qga $WORK/qga.sock"
   AGENT_PING="python3 $DRIVER qga $WORK/qga.sock ping"
+  MONITOR="python3 $DRIVER hmp $WORK/monitor.sock \"\$1\""
   local n
   for ((n = 0; n < NDISKS; n++)); do
     qemu-img create -q -f qcow2 "$WORK/disk$n.qcow2" "${DISK_GB}G" || die "creating disk $n failed"
@@ -448,6 +523,16 @@ esac
 DISK_DEV=/dev/sda
 [ -z "$RAID" ] || DISK_DEV=/dev/md
 [ -z "$NVME" ] || DISK_DEV=/dev/nvme0n1
+# on_disk DEV: is DEV a partition of the installed disk (or md0)?
+on_disk() {
+  case $1 in
+    "$DISK_DEV"[0-9]*|"$DISK_DEV"p[0-9]*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+# root_ok DEV: is DEV what / must be on?
+root_ok() { if [ -n "$ROOT_ON" ]; then [ "$1" = "$ROOT_ON" ]; else on_disk "$1"; fi; }
+ROOT_WANT=${ROOT_ON:-the installed disk $DISK_DEV}
 
 RESULT=1 CREATED='' PREP='' RAID_PREP='' CAPTURE='' FIX='' RAID_FIX='' WATCHDOG='' PHASE=setup
 # console_tail [N]: the end of the console (N lines of 110 characters,
@@ -497,7 +582,7 @@ WATCHDOG=$!
 be_create
 LOG=${LOG:-$PWD/test-install-$VMID.log}
 rm -f "${LOG%.log}.png" "${LOG%.log}.cpu.txt"
-msg "created VM $VMID on $HOST ($( [ -n "$UEFI" ] && echo UEFI || echo BIOS ), $LOADER, $MEM MB, $CORES cores, $( [ -n "$RAID" ] && echo "RAID$LEVEL over $RAID x ")$DISK_GB GB $( [ -n "$NVME" ] && echo NVMe || echo SCSI) disk${ROOTFS:+, / on $ROOTFS}) from $ISO_NAME"
+msg "created VM $VMID on $HOST ($( [ -n "$UEFI" ] && echo UEFI || echo BIOS ), $LOADER, $MEM MB, $CORES cores, $( [ -n "$RAID" ] && echo "RAID$LEVEL over $RAID x ")$DISK_GB GB $( [ -n "$NVME" ] && echo NVMe || echo SCSI) disk${ROOTFS:+, / on $ROOTFS}${LAYOUT:+, layout $LAYOUT}${SCENARIO:+, scenario $SCENARIO}) from $ISO_NAME"
 
 # json_out: the command output from GUEST's JSON
 json_out() { python3 -c 'import json, sys; print(json.load(sys.stdin).get("out-data", ""), end="")'; }
@@ -545,6 +630,17 @@ if [ -n "$RAID" ]; then
   # -B: an empty 1 MiB partition of no special type, so the RAID partition
   # keeps its number and grub2 has nowhere to embed its core image
   [ -z "$BREAKBOOT" ] || FIRST_PART=",1MiB,0FC63DAF-8483-4772-8E79-3D69D8477DE4"
+  # -M raid: /boot can't be on the encrypted array. With BIOS it is partition
+  # 3 of each disk, so the RAID partition keeps its number. The driver uses
+  # the one named on the line "parts: boot=/dev/sdX3"
+  RAID_PART=",,A19D880F-05FC-4D3B-A006-743F0F84911E" BOOT_LINE=''
+  if [ "$SCENARIO" = raid ]; then
+    [ -n "$UEFI" ] ||
+      RAID_PART="3 : size=512MiB, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4\n2 : type=A19D880F-05FC-4D3B-A006-743F0F84911E"
+    BOOT_LINE='
+set -- $MEMBERS
+echo "parts: boot=${1}'"$([ -n "$UEFI" ] && echo 1 || echo 3)"'"'
+  fi
   # The members by their serials (lunar-test-disk0 ...), in disk order:
   # the kernel names don't always follow it, and disk 0 must get /boot,
   # which -x removes the others around. Guest shell code; prints the names
@@ -563,10 +659,10 @@ for _ in \$(seq 60); do $AGENT_PING > /dev/null 2>&1 && break; sleep 2; done
 $GUEST --timeout 120 -- sh -ec $(printf %q "$MEMBERS"'
 for d in $MEMBERS; do
   wipefs -qa $d
-  printf "label: gpt\n'"$FIRST_PART"'\n,,A19D880F-05FC-4D3B-A006-743F0F84911E\n" | sfdisk -q $d
+  printf "label: gpt\n'"$FIRST_PART"'\n'"$RAID_PART"'\n" | sfdisk -q $d
 done
 udevadm settle
-lsblk -rno NAME $MEMBERS | xargs') |
+lsblk -rno NAME $MEMBERS | xargs'"$BOOT_LINE") |
   $JSON_ALL
 PREPEOF
   RAID_PREP="bash $PREP"
@@ -600,11 +696,58 @@ lsblk -rno NAME /dev/sda | xargs' |
   $JSON_ALL
 PREPEOF
   RAID_PREP="bash $PREP"
+elif [ -n "$SCENARIO" ]; then
+  # -M home and keep: partition 1 as above, 2 is /, 3 is /home and, with keep
+  # and BIOS, 4 is /boot, as / is encrypted. The driver gets the names from
+  # the line "parts: root=/dev/sda2 home=/dev/sda3 [boot=/dev/sdaN]"
+  LINUX_PART=0FC63DAF-8483-4772-8E79-3D69D8477DE4
+  FIRST_PART=",1MiB,21686148-6449-6E6F-744E-656564454649"
+  PARTS="root=/dev/sda2 home=/dev/sda3" BOOT_PART='' LUKS_PREP=''
+  if [ -n "$UEFI" ]; then
+    FIRST_PART=",512MiB,C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
+    PARTS+=" boot=/dev/sda1"
+  elif [ "$SCENARIO" = keep ]; then
+    BOOT_PART="4 : size=512MiB, type=$LINUX_PART\n"
+    PARTS+=" boot=/dev/sda4"
+  fi
+  if [ "$SCENARIO" = keep ]; then
+    # what an earlier installation left. Everything is closed again: the
+    # installer has to unlock it
+    LUKS_PREP='
+for p in 2 3; do
+  printf %s '"$PASSPHRASE"' | cryptsetup luksFormat -q --type luks2 --key-file=- /dev/sda$p
+  printf %s '"$PASSPHRASE"' | cryptsetup open --type luks --key-file=- /dev/sda$p prep$p
+  mkfs.ext4 -q /dev/mapper/prep$p
+done
+m=$(mktemp -d)
+mount /dev/mapper/prep3 $m
+echo "'"$MARKER"'" > $m/'"$MARKER_FILE"'
+umount $m
+rmdir $m
+udevadm settle
+cryptsetup close prep2
+cryptsetup close prep3'
+  fi
+  PREP=$(mktemp "${TMPDIR:-/tmp}/test-install-prep-XXXXXX.sh")
+  cat > "$PREP" << PREPEOF
+for _ in \$(seq 60); do $AGENT_PING > /dev/null 2>&1 && break; sleep 2; done
+$GUEST --timeout 120 -- sh -ec $(printf %q 'wipefs -qa /dev/sda
+printf "label: gpt\n'"$FIRST_PART\\n3 : size=512MiB, type=$LINUX_PART\\n${BOOT_PART}2 : type=$LINUX_PART"'\n" | sfdisk -q /dev/sda
+udevadm settle'"$LUKS_PREP"'
+lsblk -rno NAME /dev/sda | xargs
+echo "parts: '"$PARTS"'"') |
+  $JSON_ALL
+PREPEOF
+  RAID_PREP="bash $PREP"
 fi
 
 # ---------------------------------------------------------------- driver
+# LAYOUT, SCENARIO, PASSPHRASE and MONITOR are for -L and -M, the first three
+# empty without them. PASSPHRASE is set when the installed system asks for
+# it at boot: once, a second question must fail
 drive() {
   PASSWORD=$PASSWORD LOADER=$LOADER UEFI=$UEFI TRANSFER_MIN=$TRANSFER_MIN RAID=$RAID RAID_LEVEL=$LEVEL ROOTFS=$ROOTFS RAID_PREP=$RAID_PREP BREAKBOOT=$BREAKBOOT RAID_FIX=$RAID_FIX \
+    LAYOUT=$LAYOUT SCENARIO=$SCENARIO PASSPHRASE=$PASSPHRASE MONITOR=$MONITOR \
     python3 -u "$DRIVER" drive "$SERIAL" "$LOG" "$1"
 }
 
@@ -627,6 +770,14 @@ if [ "$LOADER" = "grub2" ]; then
   drive login || die "no root login on the serial console of the installed system (see $LOG)"
   msg "root login on the serial console: ok"
 fi
+# The question for the passphrase: with grub2 on the serial console, where the
+# login phase answers it. systemd-boot leaves the console on the VGA screen
+unlock() {
+  PHASE="the passphrase at boot"
+  drive unlock || die "the passphrase could not be entered at boot (see $LOG)"
+  msg "entered the passphrase at boot"
+}
+[ -z "$PASSPHRASE" ] || [ "$LOADER" = grub2 ] || unlock
 
 # The live ISO runs the guest agent too, and it can still answer while the
 # installer reboots: wait for an agent in a system that wasn't booted live
@@ -679,6 +830,18 @@ PHASE="checks through the guest agent"
 # image for both; it embeds no UUID when /boot/grub is on the ESP)
 EFI_CHECKS='[ ! -d /sys/firmware/efi ] || echo "efi boot: $(c=$(efibootmgr 2> /dev/null | sed -n "s/^BootCurrent: //p"); efibootmgr -v 2> /dev/null | grep "^Boot${c:-none}" | cut -c1-200)"
 [ ! -d /sys/firmware/efi ] || echo "efi fallback: $(f=$(find /boot -maxdepth 3 -ipath /boot/efi/boot/bootx64.efi | head -n 1); [ -z "$f" ] || { echo "$f"; cmp -s "$f" /boot/EFI/lunar/grubx64.efi && echo "(a copy of Lunar grubx64.efi)"; } | xargs)"'
+# -L and -M: what is below the filesystems and swap. swapon names a volume
+# /dev/dm-N, lsblk its /dev/mapper name
+STORAGE_CHECKS=''
+[ -z "$LAYOUT$SCENARIO" ] ||
+  STORAGE_CHECKS='echo "home: $(findmnt -no SOURCE,FSTYPE /home)"
+echo "crypttab: $(grep -Ev "^[[:space:]]*(#|$)" /etc/crypttab 2> /dev/null | paste -sd ";")"
+echo "luks: $(for n in $(lsblk -rno NAME,TYPE | sed -n "s/ crypt$//p" | sort -u); do echo "$n=$(cryptsetup status "$n" | sed -n "s/^ *device: *//p")"; done | xargs)"
+echo "volumes: $(lvs --noheadings -o lv_full_name -S lv_active=active | xargs -n 1 | sort | xargs)"
+echo "group disks: $(pvs --noheadings -o pv_name | xargs)"
+echo "swap on: $(for s in $(swapon --noheadings --show=NAME); do [ -b "$s" ] && lsblk -dnpro NAME "$s" || echo "$s"; done | xargs)"
+echo "marker: $(cat /home/'"$MARKER_FILE"' 2> /dev/null)"
+'
 CHECKS='echo "state: $(systemctl is-system-running --wait)"
 echo "kernel: $(uname -rm)"
 echo "cmdline: $(cat /proc/cmdline)"
@@ -691,7 +854,7 @@ echo "tainted: $(systemctl show -p Tainted --value)"
 echo "packages: $(wc -l < /var/state/lunar/packages)"
 echo "failed units: $(systemctl --failed --no-legend --plain | cut -d" " -f1 | xargs)"
 [ ! -e /proc/mdstat ] || echo "mdstat: $(grep "^md" /proc/mdstat | xargs)"
-'"$EFI_CHECKS"
+'"$STORAGE_CHECKS$EFI_CHECKS"
 OUT=$($GUEST --timeout 300 -- bash -c "$CHECKS" | json_out) ||
   die "running the checks through the guest agent failed"
 echo "$OUT" | sed 's/^/  /'
@@ -728,16 +891,46 @@ TFAILED=$(echo "$TOUT" | sed -n 's/^failed units after timers: //p')
 # partitioned (the first SCSI disk is /dev/sda, the NVMe disk
 # /dev/nvme0n1), and not a live boot
 PROBLEMS=()
-case $ROOTDEV in
-  "$DISK_DEV"[0-9]*|"$DISK_DEV"p[0-9]*) ;;
-  *) PROBLEMS+=("root is on \"$ROOTDEV\", not on the installed disk $DISK_DEV") ;;
-esac
+root_ok "$ROOTDEV" || PROBLEMS+=("root is on \"$ROOTDEV\", not on $ROOT_WANT")
 if [ -n "$RAID" ]; then
   MDSTAT=$(echo "$OUT" | sed -n 's/^mdstat: //p')
   # e.g. "md0 : active raid1 sdb2[1] sda2[0]"
   [[ $MDSTAT == *"active raid$LEVEL"* ]] || PROBLEMS+=("md0 isn't an active raid$LEVEL: ${MDSTAT:-no arrays}")
   [ "$(grep -o 'sd[a-z]2\[' <<< "$MDSTAT" | wc -l)" -eq "$RAID" ] ||
     PROBLEMS+=("md0 doesn't have all $RAID members: $MDSTAT")
+fi
+if [ -n "$LAYOUT$SCENARIO" ]; then
+  # "crypt0 UUID=... none luks,discard,x-initrd.attach": / is unlocked in the
+  # initramfs, the rest later
+  LINE=$(echo "$OUT" | sed -n 's/^crypttab: //p' | sed -E 's/UUID=[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/UUID=/g; s/,discard//g')
+  [ "$LINE" = "$CRYPTTAB" ] ||
+    PROBLEMS+=("/etc/crypttab is \"$LINE\" (without UUIDs and discard), not \"$CRYPTTAB\"")
+  # the open devices, "crypt0=/dev/sda3 ...": those of crypttab, on the disk
+  LUKS=$(echo "$OUT" | sed -n 's/^luks: //p')
+  NAMES=$(sed 's/=[^ ]*//g' <<< "$LUKS")
+  LINE=$(tr ';' '\n' <<< "$CRYPTTAB" | cut -d' ' -f1 | xargs)
+  [ "$NAMES" = "$LINE" ] || PROBLEMS+=("the open LUKS devices are \"$NAMES\", not \"$LINE\"")
+  for d in $LUKS; do
+    on_disk "${d#*=}" || PROBLEMS+=("${d%%=*} is on \"${d#*=}\", not on the installed disk $DISK_DEV")
+  done
+  LINE=$(echo "$OUT" | sed -n 's/^volumes: //p')
+  [ "$LINE" = "$VOLUMES" ] || PROBLEMS+=("the active volumes are \"$LINE\", not \"$VOLUMES\"")
+  if [ -n "$VOLUMES" ]; then
+    LINE=$(echo "$OUT" | sed -n 's/^group disks: //p')
+    if [ -n "$GROUP_DISK" ]; then [ "$LINE" = "$GROUP_DISK" ]; else on_disk "$LINE"; fi ||
+      PROBLEMS+=("the volume group is on \"$LINE\", not on ${GROUP_DISK:-the installed disk $DISK_DEV}")
+  fi
+  LINE=$(echo "$OUT" | sed -n 's/^swap on: //p')
+  [ "$LINE" = "$SWAP_ON" ] || PROBLEMS+=("swap is on \"$LINE\", not $SWAP_ON")
+  if [ -n "$HOME_ON" ]; then
+    LINE=$(echo "$OUT" | sed -n 's/^home: //p' | tr -s ' ')
+    [ "$LINE" = "$HOME_ON ext4" ] || PROBLEMS+=("/home is \"$LINE\", not $HOME_ON ext4")
+  fi
+  if [ "$SCENARIO" = keep ]; then
+    LINE=$(echo "$OUT" | sed -n 's/^marker: //p')
+    [ "$LINE" = "$MARKER" ] ||
+      PROBLEMS+=("/home was not kept: /home/$MARKER_FILE has \"$LINE\", not \"$MARKER\"")
+  fi
 fi
 # UEFI with grub2: the firmware booted the entry grub-install made
 if [ -n "$UEFI" ] && [ "$LOADER" = grub2 ]; then
@@ -792,9 +985,17 @@ if [ "$RESULT" -eq 0 ] && [ -n "$UEFI" ] && [ "$LOADER" = grub2 ]; then
   PHASE="boot through the grub2 fallback without Lunar's EFI boot entry"
   msg "booting again without Lunar's EFI boot entry: the firmware must find the fallback"
   echo "=== boot without Lunar's EFI boot entry ===" >> "$LOG"
-  record_console
   START=$(date +%s)
-  be_start
+  if [ -n "$PASSPHRASE" ]; then
+    # the driver needs the console for the passphrase first
+    be_start
+    unlock
+    PHASE="boot through the grub2 fallback without Lunar's EFI boot entry"
+    record_console
+  else
+    record_console
+    be_start
+  fi
   if ! wait_installed 360; then
     stop_console
     msg "FAIL: no installed system came up within 6 minutes without Lunar's EFI boot entry; the console showed:"
@@ -811,10 +1012,7 @@ echo "root: $(findmnt -no SOURCE /)"
   PROBLEMS=()
   FROOT=$(echo "$FOUT" | sed -n 's/^root: //p')
   FEFI=$(echo "$FOUT" | sed -n 's/^efi boot: //p')
-  case $FROOT in
-    "$DISK_DEV"[0-9]*|"$DISK_DEV"p[0-9]*) ;;
-    *) PROBLEMS+=("root is on \"$FROOT\", not on the installed disk $DISK_DEV") ;;
-  esac
+  root_ok "$FROOT" || PROBLEMS+=("root is on \"$FROOT\", not on $ROOT_WANT")
   [[ ${FEFI,,} != *'\efi\lunar\grubx64.efi'* ]] ||
     PROBLEMS+=("the firmware still booted Lunar's EFI boot entry, deleting it didn't work: $FEFI")
   if [ ${#PROBLEMS[@]} -eq 0 ]; then

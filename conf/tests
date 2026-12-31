@@ -39,3 +39,14 @@ xfs-bios          pr,full         -f xfs
 xfs-uefi          pr,full         -f xfs -u
 btrfs-bios        pr,full         -f btrfs
 raid1-xfs-bios    pr,full         -r 2 -f xfs
+# LVM and LUKS: the guided layouts (-L) and partitions made by hand (-M).
+# With LUKS the test enters the passphrase once at boot, on the serial console
+# with grub2 and on the VGA console with systemd-boot
+lvm-bios          full            -L lvm
+crypt-uefi        full            -u -L encrypted
+crypt-lvm-bios    pr,full         -L encrypted-lvm
+crypt-lvm-uefi    pr,full         -u -L encrypted-lvm
+crypt-home-bios   full            -M home
+raid1-crypt-lvm-bios full         -r 2 -M raid
+# a reinstall that keeps an encrypted /home
+crypt-keep-home   full            -M keep
