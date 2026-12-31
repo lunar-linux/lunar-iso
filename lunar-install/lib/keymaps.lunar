@@ -28,9 +28,19 @@ keymap_error() {
   $DIALOG --msgbox "An error occured while loading your keymap, the keymap was not changed." 0 0
 }
 
+# us is also called defkeymap. It is the live system's default, so it applies
+# when none was chosen.
+keymap_id()
+{ # KEYMAP
+  case $1 in
+    ''|us) echo defkeymap ;;
+    *)     echo "$1" ;;
+  esac
+}
+
 keymap_menu()
 {
-  local TITLE HELP CHOICE OLD
+  local TITLE HELP CHOICE
 
   TITLE="Keymap Selection Menu"
   HELP="Please select your preferred key mapping."
@@ -41,15 +51,8 @@ keymap_menu()
     KEYMAP=$CHOICE
     $DIALOG --infobox "Loading keymap '$KEYMAP'..." 0 0
     localectl set-keymap "$KEYMAP" || keymap_error
-    OLD=$PASSPHRASE_KEYMAP
-    if [ -z "$OLD" ]; then
-      # None was chosen before the passphrase, so the live system's default
-      # applied: us, which defkeymap also is.
-      OLD=defkeymap
-      [ "$KEYMAP" != "us" ] || OLD=us
-    fi
-    if [ -n "$PASSPHRASE" ] && [ "$OLD" != "$KEYMAP" ]; then
-      msgbox "Your passphrase was set with keymap $OLD. At boot you will type it with $KEYMAP."
+    if [ -n "$PASSPHRASE" ] && [ "$(keymap_id "$PASSPHRASE_KEYMAP")" != "$(keymap_id "$KEYMAP")" ]; then
+      msgbox "Your passphrase was set with keymap ${PASSPHRASE_KEYMAP:-defkeymap}. At boot you will type it with $KEYMAP."
     fi
   fi
 

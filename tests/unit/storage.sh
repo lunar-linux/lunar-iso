@@ -233,6 +233,28 @@ eq "stack of a partition" $'/dev/sda2\tpart\n/dev/sda\tdisk' "$(storage_stack /d
 storage_stack /dev/none > /dev/null 2>&1; eq "stack of no device fails" 1 $?
 storage_stack '' > /dev/null 2>&1; eq "stack of nothing fails" 1 $?
 
+device_name()
+{ # DEV [MISSING]: every node exists but MISSING
+  local MISSING=$2
+  (
+    function [
+    {
+      if builtin [ "$1" == -b ]; then
+        builtin [ -n "$2" ] && builtin [ "$2" != "$MISSING" ]
+      else
+        builtin [ "$@"
+      fi
+    }
+    storage_device_name "$1"
+  )
+}
+eq "name of a volume" /dev/my-vg/my-lv "$(device_name /dev/mapper/my--vg-my--lv)"
+eq "name of LUKS" /dev/mapper/crypt1 "$(device_name /dev/mapper/crypt1)"
+eq "name of a partition" /dev/sda2 "$(device_name /dev/sda2)"
+eq "name of a device lsblk doesn't know" /dev/none "$(device_name /dev/none)"
+eq "name of a volume without a node" /dev/mapper/my--vg-my--lv \
+  "$(device_name /dev/mapper/my--vg-my--lv /dev/my-vg/my-lv)"
+
 # -------------------------------------------------------------------- LUKS
 reset
 out=$(printf %s ' My pass 1 ' | luks_format /dev/sda1 2> /dev/null)

@@ -82,6 +82,31 @@ storage_stack()
 }
 
 
+# The installer's own name for a block device, whatever name DEV is, such as a
+# link or /dev/dm-0; DEV itself when lsblk doesn't know it
+storage_device_name()
+{ # DEV
+  local NAME
+  NAME=$(storage_stack "$1" 2> /dev/null | head -n 1 | cut -f1)
+  # LVM's internal volumes have no /dev/VG/LV
+  [ -b "$NAME" ] || NAME=$1
+  echo "$NAME"
+}
+
+
+# What DEV is, whatever its name: a volume or LUKS device can get the name of
+# one on another disk. The device-mapper UUID contains LVM's UUIDs of group and
+# volume, or that of the LUKS header. md has a UUID as well; a partition only
+# its number, which closing doesn't change.
+storage_identity()
+{ # DEV
+  local NUMBER UUID
+  NUMBER=$(stat -Lc %Hr:%Lr "$1" 2> /dev/null) || return 1
+  UUID=$(cat "/sys/dev/block/$NUMBER/"{dm,md}/uuid 2> /dev/null)
+  echo "${UUID:-$NUMBER}"
+}
+
+
 # The type of what is on DEV as one word, or nothing. Only to name the content
 # in a question: a leftover signature can win, so never decide with it whether
 # DEV is a locked LUKS device.

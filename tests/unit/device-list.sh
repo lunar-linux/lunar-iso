@@ -11,7 +11,7 @@ export IFS=$'\t\n'
 unset LC_ALL
 FAILED=0
 
-for lib in storage block_devices filesystems; do
+for lib in dialogs storage block_devices filesystems luks lvm partitions; do
   . "$HERE/../../lunar-install/lib/$lib.lunar" || exit 1
 done
 
@@ -48,8 +48,11 @@ count() { grep -c "^$1" "$T/calls"; }
 node_of()
 { # /dev/VG/LV as the name of its node
   local vg lv
+  if [ -L "$1" ]; then set -- "$(command readlink "$1")"; fi
   case $1 in
     /dev/mapper/*) echo "$1" ;;
+    # the Nth device-mapper node of the tree
+    /dev/dm-*) awk -v n="${1#/dev/dm-}" '$2 ~ "^/dev/mapper/" && !seen[$2]++ && dm++ == n { print $2 }' "$T/tree" ;;
     /dev/*/*)
       vg=${1#/dev/} lv=${1##*/}
       vg=${vg%/*}
@@ -431,6 +434,144 @@ eq "a partition itself is asked" 'hdparm -I /dev/sda1' "$(grep hdparm "$T/calls"
 # LUKS on something that is no disk
 printf '%s\n' '- /dev/loop0 loop' '/dev/loop0 /dev/mapper/crypt0 crypt' > "$T/tree"
 eq "no disk below" defaults "$(determine_mount_opts /dev/mapper/crypt0 ext4 2> /dev/null)"
+
+# -------------------------------------------------- devices typed by hand
+# answers: one per line, for menus and input boxes; "-" is Cancel
+# blocks:  block devices that lsblk doesn't know
+dlg()
+{
+  local kind='' text ans
+  while [ -z "$kind" ]; do
+    case $1 in
+      --msgbox|--yesno|--inputbox|--menu) kind=${1#--} ;;
+      --title|--ok-label|--cancel-label|--default-item) shift ;;
+    esac
+    shift
+  done
+  text=$1
+  [ "$kind" != msgbox ] || { echo "$text" >> "$T/shown"; return 0; }
+  ans=$(head -n 1 "$T/answers")
+  sed 1d "$T/answers" > "$T/rest"
+  mv "$T/rest" "$T/answers"
+  [ "$ans" != - ] || return 1
+  echo "$ans"
+}
+DIALOG=$'dlg\n--stdout'
+LOG=$T/log
+CONFIRM=off
+answer() { printf '%s\n' "$@" > "$T/answers"; : > "$T/shown"; }
+readlink() { [ $# -gt 1 ] || return 1; node_of "$2"; }
+function [
+{
+  local not=
+  if builtin [ "$1" == '!' ] && builtin [ "$2" == -b ]; then not=1; shift; fi
+  # as the real one: "[ -b ]" is true
+  if builtin [ "$1" == -b ] && builtin [ "$2" != ']' ]; then
+    if builtin [ -n "$2" ] && command grep -qE -- "(^| )$(node_of "$2")( |\$)" "$T/tree" "$T/blocks"; then
+      builtin [ -z "$not" ]
+    else
+      builtin [ -n "$not" ]
+    fi
+  else
+    builtin [ ${not:+'!'} "$@"
+  fi
+}
+
+typed_model()
+{
+  reset
+  cat > "$T/tree" << 'TREE'
+- /dev/sda disk
+/dev/sda /dev/sda1 part
+/dev/sda1 /dev/mapper/crypt0 crypt
+/dev/sda /dev/sda2 part
+/dev/sda2 /dev/mapper/my--vg-my--lv lvm
+/dev/sda /dev/sda3 part
+/dev/sda /dev/sda4 part
+/dev/sda4 /dev/md0 raid1
+TREE
+  printf '%s\n' '/dev/sda1 crypto_LUKS' '/dev/sda2 LVM2_member' '/dev/sda4 linux_raid_member' > "$T/blkid"
+  echo '/dev/my-vg/my-lv active 0' > "$T/lv"
+  echo /dev/odd > "$T/blocks"
+  unset ROOT BOOT
+  block_devices rescan
+}
+ln -s /dev/mapper/crypt0 "$T/link-crypt"
+ln -s /dev/mapper/my--vg-my--lv "$T/link-lv"
+ln -s /dev/sda3 "$T/link-part"
+menu_list_targets() { :; }
+NAMES="/dev/sda3 /dev/sda3
+$T/link-part /dev/sda3
+/dev/dm-0 /dev/mapper/crypt0
+/dev/mapper/crypt0 /dev/mapper/crypt0
+$T/link-crypt /dev/mapper/crypt0
+/dev/dm-1 /dev/my-vg/my-lv
+/dev/mapper/my--vg-my--lv /dev/my-vg/my-lv
+/dev/my-vg/my-lv /dev/my-vg/my-lv
+$T/link-lv /dev/my-vg/my-lv
+/dev/md0 /dev/md0
+/dev/sda2 /dev/sda2
+/dev/odd /dev/odd"
+typed_model
+LISTED=" $(listed)"
+while IFS=' ' read -r NAME WANT; do
+  # not in a subshell: it would hide what is added
+  for MENU in menu_get_partition menu_select_device; do
+    typed_model
+    answer New "$NAME"
+    $MENU > "$T/result"
+    eq "$MENU, $NAME" "$WANT" "$(cat "$T/result")"
+    eq "$MENU, $NAME: no message" "" "$(cat "$T/shown")"
+    typed_model
+    answer "$NAME"
+    menu_new_device > /dev/null
+    case $LISTED in
+      *" $WANT:"*) eq "$NAME: not added again" "$LISTED" " $(listed)" ;;
+      *) eq "$NAME: added" "$LISTED $WANT:other" " $(listed)" ;;
+    esac
+  done
+done <<< "$NAMES"
+for MENU in menu_get_partition menu_select_device; do
+  for NAME in '' -; do
+    typed_model
+    answer New "$NAME"
+    eq "$MENU, nothing typed <$NAME>" "" "$($MENU 2>&1)"
+    eq "$MENU, nothing typed <$NAME>: no message" "" "$(cat "$T/shown")"
+  done
+  for NAME in /dev/ /dev/none '/dev/sda3 x'; do
+    answer New "$NAME"
+    eq "$MENU, <$NAME>" "" "$($MENU 2>&1)"
+    eq "$MENU, <$NAME>: message" "Device $NAME does not exist or is not a valid device node. Perhaps you need to load a kernel module or start a subsystem first?" "$(cat "$T/shown")"
+  done
+done
+
+# step M: assigned under the usual name, and unassigned when typed again
+while IFS=' ' read -r NAME WANT; do
+  typed_model
+  answer New "$NAME" ext4 /srv -
+  menu_select_partitions
+  eq "step M, $NAME: assigned" "$WANT:/srv:ext4" "$(cut -d: -f1-3 <<< "${PARTITIONS[*]}")"
+  answer New "$NAME" -
+  menu_select_partitions
+  eq "step M, $NAME again: unassigned" 0 ${#PARTITIONS[@]}
+  eq "step M, $NAME again: message" "Unassigned partition $WANT. You can now change the parameters for this partition if you wish." "$(cat "$T/shown")"
+done <<< "$NAMES"
+
+# step W: what is used isn't offered, so it can't be typed either
+while IFS=' ' read -r NAME WANT; do
+  for USE in assigned member spare; do
+    typed_model
+    case $USE in
+      assigned) PARTITIONS=( "$WANT:/srv:ext4:defaults:2::-F:yes" ) ;;
+      member) RAIDARRAYS=( "md1:1:/dev/sdx,$WANT:" ) ;;
+      spare)  RAIDARRAYS=( "md1:1:/dev/sdx:$WANT" ) ;;
+    esac
+    block_devices rescan
+    answer New "$NAME"
+    eq "step W, $NAME, $USE" "" "$(menu_select_device)"
+    eq "step W, $NAME, $USE: message" "Device $WANT is already in use!" "$(cat "$T/shown")"
+  done
+done <<< "$NAMES"
 
 [ $FAILED = 0 ] && echo "PASS"
 exit $FAILED

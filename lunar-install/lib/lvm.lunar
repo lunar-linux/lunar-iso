@@ -78,15 +78,18 @@ lvm_group_exists()
 }
 
 
-# the mount point DEV has in step M; fails when it has none
+# The mount point DEV has in step M, which can be empty; fails when DEV isn't
+# selected. Step M also takes a name typed by hand, such as /dev/dm-0 or a link.
 lvm_mount_point()
 { # DEV
-  local RECORD DEV
+  local RECORD DEV IDENTITY
   [ -n "$1" ] || return 1
+  # not -ef: without udev /dev/mapper/NAME is a node of its own
+  IDENTITY=$(storage_identity "$1")
   for RECORD in "${PARTITIONS[@]}"; do
     DEV=${RECORD%%:*}
-    # -ef: step M also takes a name typed by hand, such as /dev/mapper/...
-    if [ "$DEV" == "$1" ] || [ "$DEV" -ef "$1" ]; then
+    if [ "$DEV" == "$1" ] ||
+        { [ -n "$IDENTITY" ] && [ "$(storage_identity "$DEV")" == "$IDENTITY" ]; }; then
       RECORD=${RECORD#*:}
       echo "${RECORD%%:*}"
       return 0
