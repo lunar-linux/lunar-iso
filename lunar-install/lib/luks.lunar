@@ -1,0 +1,285 @@
+#!/bin/bash
+#############################################################
+#                                                           #
+# portions Copyright 2001 by Kyle Sallee                    #
+# portions Copyright 2002 by Kagan Kongar                   #
+# portions Copyright 2002 by rodzilla                       #
+# portions Copyright 2003-2004 by tchan, kc8apf             #
+# portions Copyright 2004-2007 by Auke Kok                  #
+# portions Copyright 2008-2022 by Stefan Wold               #
+#                                                           #
+#############################################################
+#                                                           #
+# This file is released under the GPLv2                     #
+#                                                           #
+#############################################################
+
+# The encryption screen (step Y). PASSPHRASE is the last passphrase that was
+# set or that unlocked a device, kept for reuse, and PASSPHRASE_KEYMAP the
+# keymap it was typed with. It reaches other commands only on stdin.
+
+# sets PASSPHRASE for a new encrypted device; returns 1 on Cancel
+ask_passphrase()
+{
+  local CHOICE FIRST SECOND PROBLEM
+  # one that unlocked an existing device can break the rules for a new one
+  if [ -n "$PASSPHRASE" ] && [ -z "$(passphrase_problem "$PASSPHRASE")" ]; then
+    CHOICE=$($DIALOG --title "Passphrase" --default-item "Same" --menu "" 0 0 0 \
+      "Same" "Use the same passphrase as before" \
+      "New" "Enter a new passphrase") || return 1
+    if [ "$CHOICE" == "Same" ]; then
+      return 0
+    fi
+  fi
+  while true; do
+    FIRST=$($DIALOG --insecure --passwordbox "Passphrase for the encryption (at least 8 characters):" 0 0) || return 1
+    PROBLEM=$(passphrase_problem "$FIRST")
+    if [ -n "$PROBLEM" ]; then
+      msgbox "$PROBLEM"
+      continue
+    fi
+    SECOND=$($DIALOG --insecure --passwordbox "Enter the passphrase again:" 0 0) || return 1
+    if [ "$FIRST" == "$SECOND" ]; then
+      break
+    fi
+    msgbox "Passphrases did not match, please enter them again."
+  done
+  PASSPHRASE=$FIRST
+  PASSPHRASE_KEYMAP=$KEYMAP
+}
+
+
+luks_log()
+{ # OUTPUT
+  [ -z "$1" ] || printf '%s\n' "$1" >> "$LOG"
+}
+
+
+luks_failed()
+{ # WHAT OUTPUT
+  $DIALOG --cr-wrap --msgbox "$1 failed:
+
+$(tail -n 8 <<< "$2")
+
+The full output is in $LOG." 0 0
+}
+
+
+# the name DEV is open as, or nothing
+luks_name_on()
+{ # DEV
+  local NAME
+  # the line below DEV itself is what sits directly on it
+  NAME=$($_lsblk NAME,TYPE "$1" | sed -n '2s/ crypt$//p')
+  echo "${NAME##*/}"
+}
+
+
+# what DEV, or something on it, is used for, as the end of the message
+# "DEV is ..."; nothing when it is unused
+luks_device_use()
+{ # DEV
+  local LINE NAME VG RECORD MNT
+  for LINE in $(storage_users "$1"); do
+    NAME=${LINE% *}
+    VG=$(lvm_group_of "$NAME" vg_name)
+    if [ -n "$VG" ]; then
+      echo "used by volume group $VG. Remove it there first."
+      return
+    fi
+    if [ "${LINE##* }" == "lvm" ]; then
+      NAME=$(lvm_device_name "$NAME")
+    fi
+    for RECORD in "${PARTITIONS[@]}"; do
+      if [ "${RECORD%%:*}" == "$NAME" ]; then
+        MNT=${RECORD#*:}
+        MNT=${MNT%%:*}
+      fi
+    done
+  done
+  [ -z "$MNT" ] || echo "selected in step M ($MNT). Unassign it there first."
+}
+
+
+# Partitions, md arrays and volumes, also those that block_devices hides
+# because they hold LUKS. Partitions only of the disks it lists.
+luks_list_candidates()
+{
+  local LIST DISK
+  LIST=$($_lsblk NAME,TYPE)
+  {
+    for DISK in $(block_devices listall disk); do
+      $_lsblk NAME,TYPE "$DISK" | grep " part$"
+    done
+    grep -E " (raid[0-9]+|linear)$" <<< "$LIST"
+    if grep -q " lvm$" <<< "$LIST"; then
+      lvs --noheadings -o lv_path -S "lv_active=active && vg_missing_pv_count=0" 2>> "$LOG" | tr -d ' ' | grep .
+    fi
+  } | cut -d' ' -f1 | awk '!seen[$0]++'
+}
+
+
+# the entries of the menu: a line with the device, a line with its label
+luks_list_devices()
+{
+  local DEV BYTES NAME LABEL UNUSED RECORD
+  UNUSED=$(block_devices list part; block_devices list other)
+  for DEV in $(luks_list_candidates); do
+    BYTES=$(blockdev --getsize64 "$DEV" 2> /dev/null)
+    if (( ${BYTES:-0} < 32 * 1048576 )) || storage_stack "$DEV" | grep -q "crypt$"; then
+      continue
+    fi
+    NAME=$(luks_name_on "$DEV")
+    if [ -n "$NAME" ]; then
+      LABEL="encrypted, open ($NAME)"
+    else
+      # members of a RAID array that isn't started yet
+      for RECORD in "${RAIDARRAYS[@]}"; do
+        [[ ",${RECORD//:/,}," != *",$DEV,"* ]] || continue 2
+      done
+      if [ -n "$(luks_device_use "$DEV")" ]; then
+        continue
+      elif [ "$(blkid -p -s TYPE -o value "$DEV" 2> /dev/null)" == "crypto_LUKS" ]; then
+        LABEL="encrypted, locked: unlock it"
+      elif grep -qxF "$DEV" <<< "$UNUSED" && ! is_storage_member "$DEV"; then
+        LABEL="not encrypted: encrypt it"
+      else
+        continue
+      fi
+    fi
+    echo "$DEV"
+    echo "$(nice_size "$BYTES"), $LABEL"
+  done
+}
+
+
+luks_encrypt()
+{ # DEV
+  local TYPE ARTICLE=a QUESTION OUTPUT STATUS
+  TYPE=$(blkid -p -s TYPE -o value "$1" 2> /dev/null)
+  case $TYPE in
+    "")
+      QUESTION="Encrypting erases everything on $1. Continue?"
+      ;;
+    crypto_LUKS)
+      QUESTION="$1 is encrypted. Encrypting it again erases everything on it. Continue?"
+      ;;
+    *)
+      [[ ! $TYPE =~ ^(ext[234]|xfs)$ ]] || ARTICLE=an
+      QUESTION="$1 contains $ARTICLE $TYPE filesystem. Encrypting erases everything on it. Continue?"
+      ;;
+  esac
+  # not confirm: it answers No by itself when confirmations are off
+  $DIALOG --defaultno --yesno "$QUESTION\n\nIf you forget the passphrase, your data cannot be recovered." 0 0 || return
+  ask_passphrase || return
+
+  OUTPUT=$(printf %s "$PASSPHRASE" | luks_format "$1" 2>&1)
+  STATUS=$?
+  luks_log "$OUTPUT"
+  if [ $STATUS == 0 ]; then
+    OUTPUT=$(printf %s "$PASSPHRASE" | luks_open "$1" 2>&1)
+    STATUS=$?
+    luks_log "$OUTPUT"
+  fi
+  block_devices rescan
+  if [ $STATUS != 0 ]; then
+    luks_failed "Encrypting $1" "$OUTPUT"
+    return 1
+  fi
+  # luks_open prints the name last
+  msgbox "$1 is encrypted and open as /dev/mapper/${OUTPUT##*$'\n'}. Select it in step M, or add it to a volume group in step G."
+}
+
+
+luks_unlock()
+{ # DEV
+  local TEXT=$PASSPHRASE STORED=$PASSPHRASE OUTPUT STATUS
+  while true; do
+    if [ -z "$STORED" ]; then
+      TEXT=$($DIALOG --insecure --passwordbox "Passphrase for $1:" 0 0) || return
+    fi
+    OUTPUT=$(printf %s "$TEXT" | luks_open "$1" 2>&1)
+    STATUS=$?
+    luks_log "$OUTPUT"
+    if [ $STATUS == 0 ]; then
+      break
+    # cryptsetup has another status for an empty passphrase
+    elif [ $STATUS != 2 ] && [ -n "$TEXT" ]; then
+      luks_failed "Encrypting $1" "$OUTPUT"
+      return 1
+    elif [ -z "$STORED" ]; then
+      msgbox "Wrong passphrase, try again."
+    fi
+    # the one from before doesn't fit: ask, without a message
+    STORED=
+  done
+  if [ -z "$STORED" ]; then
+    PASSPHRASE=$TEXT
+    PASSPHRASE_KEYMAP=$KEYMAP
+  fi
+  block_devices rescan
+  # luks_open prints the name last
+  msgbox "$1 is open as /dev/mapper/${OUTPUT##*$'\n'}."
+}
+
+
+luks_locked_menu()
+{ # DEV
+  case $($DIALOG --title "$1" --menu "This device is encrypted and locked." 0 0 0 \
+      "Unlock" "Enter the passphrase and keep the data" \
+      "Encrypt" "Encrypt it again and erase the data") in
+    Unlock)  luks_unlock "$1"  ;;
+    Encrypt) luks_encrypt "$1" ;;
+  esac
+}
+
+
+luks_open_menu()
+{ # DEV NAME
+  local CHOICE USE OUTPUT STATUS WHAT
+  CHOICE=$($DIALOG --title "$1" --menu "This device is encrypted and open as /dev/mapper/$2." 0 0 0 \
+    "Close" "Lock it again and keep the data" \
+    "Erase" "Remove the encryption and all data") && [ -n "$CHOICE" ] || return
+  USE=$(luks_device_use "/dev/mapper/$2")
+  if [ -n "$USE" ]; then
+    msgbox "$2 is $USE"
+    return
+  fi
+  if [ "$CHOICE" == "Erase" ]; then
+    # not confirm: it answers No by itself when confirmations are off
+    $DIALOG --defaultno --yesno "Erasing removes the encryption and all data on $1. Continue?" 0 0 || return
+    WHAT="Erasing $1"
+    OUTPUT=$(luks_erase "$2" 2>&1)
+  else
+    WHAT="Closing $2"
+    OUTPUT=$(luks_close "$2" 2>&1)
+  fi
+  STATUS=$?
+  luks_log "$OUTPUT"
+  block_devices rescan
+  [ $STATUS == 0 ] || luks_failed "$WHAT" "$OUTPUT"
+}
+
+
+# step Y
+luks_setup()
+{
+  local ITEMS DEV NAME
+  while true; do
+    ITEMS=$(luks_list_devices)
+    if [ -z "$ITEMS" ]; then
+      msgbox "There is nothing to encrypt. Create a partition first (step P)."
+      return 0
+    fi
+    DEV=$($DIALOG --title "Encrypt a partition or volume" --cancel-label "Done" \
+      --menu "Please select a partition, RAID array or volume" 0 0 0 $ITEMS) && [ -n "$DEV" ] || return 0
+    NAME=$(luks_name_on "$DEV")
+    if [ -n "$NAME" ]; then
+      luks_open_menu "$DEV" "$NAME"
+    elif [ "$(blkid -p -s TYPE -o value "$DEV" 2> /dev/null)" == "crypto_LUKS" ]; then
+      luks_locked_menu "$DEV"
+    else
+      luks_encrypt "$DEV"
+    fi
+  done
+}
