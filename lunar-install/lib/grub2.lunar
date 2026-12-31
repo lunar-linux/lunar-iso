@@ -23,7 +23,7 @@ ask_grub2_disc()
   local DISC DEV=$ROOT
 
   if [ -n "$(storage_kind "$ROOT")" ]; then
-    DEV=$BOOT
+    DEV=${BOOT:-$ROOT}
   fi
   DISC=$(boot_disks "$DEV")
   MBR=$($DIALOG --title "grub2 MBR install" --menu "" 0 0 0 \
