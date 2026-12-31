@@ -25,16 +25,7 @@ menu_get_partition()
     return 1
   fi
   if [ "$PART" == "New" ]; then
-    PART=$(inputbox "Enter special device node" "/dev/")
-    if [ ! -b $(readlink -f $PART) ]; then
-      msgbox "Device $PART does not exist or is not a valid device node. Perhaps you need to load a kernel module or start a subsystem first?"
-      unset PART
-    elif echo ${SPECIAL_DEVICES[@]} | grep -qw $PART ; then
-      msgbox "Device $PART was already added!"
-      unset PART
-    else
-      block_devices add "$PART:other"
-    fi
+    PART=$(menu_new_device)
   fi
   echo $PART
 }
