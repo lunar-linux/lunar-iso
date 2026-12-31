@@ -94,6 +94,19 @@ storage_device_name()
 }
 
 
+# What DEV is, whatever its name: a volume or LUKS device can get the name of
+# one on another disk. The device-mapper UUID contains LVM's UUIDs of group and
+# volume, or that of the LUKS header. md has a UUID as well; a partition only
+# its number, which closing doesn't change.
+storage_identity()
+{ # DEV
+  local NUMBER UUID
+  NUMBER=$(stat -Lc %Hr:%Lr "$1" 2> /dev/null) || return 1
+  UUID=$(cat "/sys/dev/block/$NUMBER/"{dm,md}/uuid 2> /dev/null)
+  echo "${UUID:-$NUMBER}"
+}
+
+
 # The type of what is on DEV as one word, or nothing. Only to name the content
 # in a question: a leftover signature can win, so never decide with it whether
 # DEV is a locked LUKS device.

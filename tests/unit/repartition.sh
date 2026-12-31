@@ -42,12 +42,12 @@ identity()
       printf %s "$UUID_IS"
       return 1
     }
-    partition_identity /dev/x
+    storage_identity /dev/x
   )
 }
 eq "identity with a UUID" LVM-u1 "$(identity LVM-u1)"
 eq "identity of a partition" 253:4 "$(identity '')"
-eq "identity of nothing" "" "$(partition_identity "$T/none")"
+eq "identity of nothing" "" "$(storage_identity "$T/none")"
 
 # ---------------------------------------------------------------- the model
 # users: "DEV NAME TYPE" lines, what storage_users prints for DEV
@@ -124,7 +124,7 @@ lvchange()
     [[ "${*: -1}" != *"lv_uuid=$UUID"[\ \)]* ]] || echo "id of $UUID" > "$FILE"
   done < "$T/back"
 }
-partition_identity() { cat "$1" 2> /dev/null; }
+storage_identity() { cat "$1" 2> /dev/null; }
 lsblk() { cat "$T/open"; }
 udevadm() { return 1; }
 hdparm() { :; }

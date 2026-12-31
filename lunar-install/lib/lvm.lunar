@@ -85,11 +85,11 @@ lvm_mount_point()
   local RECORD DEV IDENTITY
   [ -n "$1" ] || return 1
   # not -ef: without udev /dev/mapper/NAME is a node of its own
-  IDENTITY=$(partition_identity "$1")
+  IDENTITY=$(storage_identity "$1")
   for RECORD in "${PARTITIONS[@]}"; do
     DEV=${RECORD%%:*}
     if [ "$DEV" == "$1" ] ||
-        { [ -n "$IDENTITY" ] && [ "$(partition_identity "$DEV")" == "$IDENTITY" ]; }; then
+        { [ -n "$IDENTITY" ] && [ "$(storage_identity "$DEV")" == "$IDENTITY" ]; }; then
       RECORD=${RECORD#*:}
       echo "${RECORD%%:*}"
       return 0

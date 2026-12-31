@@ -122,19 +122,6 @@ partition_clear_selection()
 }
 
 
-# What DEV is, whatever its name: a volume or LUKS device can get the name of
-# one on another disk. The device-mapper UUID contains LVM's UUIDs of group and
-# volume, or that of the LUKS header. md has a UUID as well; a partition only
-# its number, which closing doesn't change.
-partition_identity()
-{ # DEV
-  local NUMBER UUID
-  NUMBER=$(stat -Lc %Hr:%Lr "$1" 2> /dev/null) || return 1
-  UUID=$(cat "/sys/dev/block/$NUMBER/"{dm,md}/uuid 2> /dev/null)
-  echo "${UUID:-$NUMBER}"
-}
-
-
 # Sets ACTIVE and IDENTITIES of the caller, for partition_restore: the UUIDs of
 # the active volumes, and what each record of PARTITIONS is.
 partition_remember()
@@ -143,7 +130,7 @@ partition_remember()
   ACTIVE=$(lvs --noheadings -o lv_uuid -S lv_active=active 2>> "$LOG" | tr -d ' ')
   IDENTITIES=()
   for RECORD in "${PARTITIONS[@]}"; do
-    IDENTITIES+=( "$(partition_identity "${RECORD%%:*}")" )
+    IDENTITIES+=( "$(storage_identity "${RECORD%%:*}")" )
   done
 }
 
@@ -168,7 +155,7 @@ partition_restore()
   for (( N=0 ; N<${#PARTITIONS[@]} ; N++ )); do
     DEV=${PARTITIONS[$N]%%:*}
     if [ -e "$DEV" ] && { [ ${#IDENTITIES[@]} == 0 ] ||
-        [ "$(partition_identity "$DEV")" == "${IDENTITIES[$N]}" ]; }; then
+        [ "$(storage_identity "$DEV")" == "${IDENTITIES[$N]}" ]; }; then
       KEPT+=( "${PARTITIONS[$N]}" )
     else
       GONE+=( "$DEV" )
