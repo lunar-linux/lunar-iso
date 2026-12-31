@@ -17,7 +17,7 @@
 select_bootloader() {
   local DEFAULT=G FIRMWARE=BIOS
 
-  if [ -d /sys/firmware/efi ]; then
+  if uefi_boot; then
     FIRMWARE=UEFI
     # aarch64: systemd-boot, which the ISO boots with too
     if [ "$(uname -m)" = aarch64 ] && pkg_avail systemd; then
@@ -32,7 +32,7 @@ select_bootloader() {
                       --item-help \
                       --menu "You will need a boot loader to start linux automatically when your computer boots. You can chose not to install a boot loader now, or pick one of the available boot loaders and options below. You can always change to the other boot loader later." \
                       0 0 0 \
-                      $(if pkg_avail systemd && [ -d /sys/firmware/efi ]; then echo "S" ; echo "systemd" ; echo "Install systemd-boot as boot loader (UEFI)"; fi) \
+                      $(if pkg_avail systemd && uefi_boot; then echo "S" ; echo "systemd" ; echo "Install systemd-boot as boot loader (UEFI)"; fi) \
                       $(if pkg_avail grub2 ; then echo "G" ; echo "grub2" ; echo "Install grub2 as boot loader ($FIRMWARE)"; fi) \
                       $(if pkg_avail grub ; then echo "B" ; echo "grub" ; echo "Install grub as boot loader (BIOS)"; fi) \
                       $(if pkg_avail lilo ; then echo "L" ; echo "lilo" ; echo "Install lilo as boot loader (BIOS)"; fi) \
@@ -52,7 +52,7 @@ select_bootloader() {
     # grub2 under BIOS: ask for its disk here, with the other choices, so
     # the install itself asks nothing, and a retry from this step can pick
     # another disk. Under UEFI it goes on the EFI system partition (/boot)
-    if [ "$BOOTLOADER" = grub2 ] && [ ! -d /sys/firmware/efi ]; then
+    if [ "$BOOTLOADER" = grub2 ] && ! uefi_boot; then
       ask_grub2_disc
     fi
     if (( STEP == 6 )); then
@@ -64,24 +64,62 @@ select_bootloader() {
   done
 }
 
+# storage_kind - print "crypt" when there is LUKS anywhere below device $1,
+# else "lvm" when there is LVM, else nothing
+storage_kind() {
+  local TYPES
+  TYPES=$(storage_stack "$1" 2>> $LOG | cut -f2)
+  if grep -qx crypt <<< "$TYPES"; then
+    echo crypt
+  elif grep -qx lvm <<< "$TYPES"; then
+    echo lvm
+  fi
+}
+
 # boot_fs_problem - print why the chosen boot loader can't boot the system
 # from the selected partitions, or nothing when it can. The kernels go in
 # /boot, which is the root filesystem unless a separate /boot is selected
 boot_fs_problem() {
-  local P MNT FSYS ROOT_FS='' BOOT_FS='' NAME=${BOOTLOADER/systemd/systemd-boot}
+  local P DEV MNT FSYS ROOT_FS='' BOOT_FS='' NAME=${BOOTLOADER/systemd/systemd-boot}
+  local ROOT_DEV='' BOOT_DEV='' ROOT_KIND='' BOOT_KIND=''
+  local FIX="Use a partition for /boot that isn't encrypted or on LVM."
+  local ADD="Add a separate /boot partition that isn't encrypted or on LVM."
+
+  if [ "${BOOTLOADER:-none}" = none ]; then
+    return
+  fi
 
   for P in "${PARTITIONS[@]}"; do
-    IFS=: read -r _ MNT FSYS _ <<< "$P"
+    IFS=: read -r DEV MNT FSYS _ <<< "$P"
     case $MNT in
-      /)     ROOT_FS=$FSYS ;;
-      /boot) BOOT_FS=$FSYS ;;
+      /)     ROOT_FS=$FSYS ROOT_DEV=$DEV ;;
+      /boot) BOOT_FS=$FSYS BOOT_DEV=$DEV ;;
     esac
   done
+
+  [ -z "$BOOT_DEV" ] || BOOT_KIND=$(storage_kind "$BOOT_DEV")
+  [ -z "$ROOT_DEV" ] || ROOT_KIND=$(storage_kind "$ROOT_DEV")
+  if [ "$BOOT_KIND" = crypt ]; then
+    echo "/boot is encrypted, so the boot loader can't read the kernels in it. $FIX"
+    return
+  elif [ "$BOOT_KIND" = lvm ]; then
+    echo "/boot is on LVM, where the boot loader may not find the kernels. $FIX"
+    return
+  elif [ -z "$BOOT_DEV" ] && [ "$ROOT_KIND" = crypt ]; then
+    echo "/ is encrypted, so the boot loader can't read the kernels in /boot. $ADD"
+    return
+  elif [ -z "$BOOT_DEV" ] && [ "$ROOT_KIND" = lvm ]; then
+    echo "/ is on LVM, where the boot loader may not find the kernels. $ADD"
+    return
+  elif [ -n "$ROOT_KIND" ] && [[ $BOOTLOADER == lilo || $BOOTLOADER == grub ]]; then
+    echo "$NAME can't start a system with / on LVM or encrypted. Pick another boot loader (step L): grub2 and systemd-boot can."
+    return
+  fi
 
   case ${BOOTLOADER:-none} in
     grub2|systemd)
       # on UEFI both load the kernels from the EFI system partition
-      if [ -d /sys/firmware/efi ]; then
+      if uefi_boot; then
         if [ -z "$BOOT_FS" ]; then
           echo "This computer was started with UEFI, and $NAME needs a separate /boot partition formatted as vfat (the EFI system partition), but no /boot partition is selected."
         elif [ "$BOOT_FS" != vfat ]; then
