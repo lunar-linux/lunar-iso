@@ -40,8 +40,149 @@ menu_get_partition()
 }
 
 
+# "a", "a and b", "a, b and c"
+partition_join()
+{ # NAME...
+  local TEXT=$1
+  while [ $# -gt 1 ]; do
+    shift
+    if [ $# == 1 ]; then
+      TEXT+=" and $1"
+    else
+      TEXT+=", $1"
+    fi
+  done
+  echo "$TEXT"
+}
+
+
+# The question for a disk with volume groups or opened LUKS devices on it, or
+# nothing. Names all that storage_close_disk closes, also what is on a volume
+# of these groups on another disk.
+partition_use_question()
+{ # DISK
+  local DEVS=( "$1" ) USED='' CRYPTS='' FOUND='' ITEMS=() OTHERS='' N LINE NAME UUID GROUP VOLUMES ELSEWHERE
+  for (( N=0 ; N<${#DEVS[@]} ; N++ )); do
+    for LINE in $(storage_users "${DEVS[$N]}" 2>> "$LOG"); do
+      NAME=${LINE% *}
+      USED+=$NAME$'\n'
+      case ${LINE##* } in
+        crypt) CRYPTS+=${NAME##*/}$'\n' ;;
+        # LVM can use either name for a disk of another group
+        lvm)   USED+=$(lvm_device_name "$NAME")$'\n' ;;
+      esac
+      UUID=$(lvm_group_of "$NAME")
+      if [ -n "$UUID" ] && [[ $FOUND != *":$UUID"$'\n'* ]]; then
+        FOUND+="$(lvm_group_of "$NAME" vg_name):$UUID"$'\n'
+        DEVS+=( $(lvm_volumes "$UUID" | awk -F: '$4 == "active" && $5 != "" { print $5 }') )
+      fi
+    done
+  done
+
+  for LINE in $(LC_ALL=C sort -t: -k1,1 <<< "$FOUND"); do
+    GROUP=${LINE%%:*}
+    UUID=${LINE#*:}
+    VOLUMES=$(lvm_volumes "$UUID" | cut -d: -f2 | paste -sd, - | sed 's/,/, /g')
+    ITEMS+=( "volume group $GROUP${VOLUMES:+ ($VOLUMES)}" )
+    ELSEWHERE=$(lvm_disks "$UUID" | cut -d: -f1 | grep -vxF -- "${USED%$'\n'}")
+    if [ -n "$ELSEWHERE" ]; then
+      OTHERS+=" Volume group $GROUP also uses $(partition_join $ELSEWHERE): erasing $1 can destroy all its volumes."
+    fi
+  done
+  for NAME in $(sort -Vu <<< "$CRYPTS"); do
+    ITEMS+=( "encrypted device $NAME" )
+  done
+  [ ${#ITEMS[@]} != 0 ] || return 0
+  echo "$1 holds $(partition_join "${ITEMS[@]}"). They will be closed first.$OTHERS Continue?"
+}
+
+
+# ROOT, BOOT and SWAP_ENABLED follow from PARTITIONS: call it after a change.
+# Without a / step T would install into the live system.
+partition_update_targets()
+{
+  local RECORD DEV MNT FSYS REST
+  unset ROOT BOOT SWAP_ENABLED
+  for RECORD in "${PARTITIONS[@]}"; do
+    IFS=: read -r DEV MNT FSYS REST <<< "$RECORD"
+    case $MNT in
+      /)     ROOT=$DEV ;;
+      /boot) BOOT=$DEV ;;
+    esac
+    if [ "$FSYS" == "swap" ]; then
+      SWAP_ENABLED=1
+    fi
+  done
+  if [ -z "$ROOT" ]; then
+    L_OK=\\Z1
+    T_OK=\\Z1
+  elif [ -z "$BOOT" ]; then
+    BOOT=$ROOT
+  fi
+}
+
+
+# forget the selection and lock what needs one, as express_failed does
+partition_clear_selection()
+{
+  unset PARTITIONS SWAPFILE SWAPSIZE
+  partition_update_targets
+  S_OK=\\Z1
+}
+
+
+# After storage_close_disk, which leaves everything closed: activate the groups
+# that are still there, without incomplete and exported ones. LUKS stays
+# locked, so records of what was on it go: its name can be that of another
+# device later, and step T would format that one.
+partition_restore()
+{
+  local RECORD UUID NAME SIZE FREE MISSING EXPORTED KEPT=() GONE=()
+  udevadm settle > /dev/null 2>&1
+  for RECORD in $(lvm_groups); do
+    IFS=: read -r UUID NAME SIZE FREE MISSING EXPORTED <<< "$RECORD"
+    if [ -n "$UUID" ] && [ "$MISSING" == "0" ] && [ -z "$EXPORTED" ]; then
+      vgchange -ay -S "vg_uuid=$UUID" < /dev/null >> "$LOG" 2>&1
+    fi
+  done
+  for RECORD in "${PARTITIONS[@]}"; do
+    if [ -e "${RECORD%%:*}" ]; then
+      KEPT+=( "$RECORD" )
+    else
+      GONE+=( "${RECORD%%:*}" )
+    fi
+  done
+  if [ ${#GONE[@]} != 0 ]; then
+    PARTITIONS=( "${KEPT[@]}" )
+    partition_update_targets
+  fi
+  # not init: the content can change without a change in /proc/partitions
+  block_devices rescan
+  if [ ${#GONE[@]} != 0 ]; then
+    msgbox "Closed and no longer selected in step M: $(partition_join "${GONE[@]}")."
+  fi
+}
+
+
+# show why when it fails
+partition_close_disk()
+{ # DISK
+  local OUTPUT STATUS
+  OUTPUT=$(storage_close_disk "$1" 2>&1)
+  STATUS=$?
+  luks_log "$OUTPUT"
+  if [ $STATUS != 0 ]; then
+    luks_failed "Closing what is on $1" "$OUTPUT"
+    # some of it can be closed
+    partition_restore
+  fi
+  return $STATUS
+}
+
+
 partition_discs()
 {
+  local DISC PROG QUESTION OUTPUT STATUS
   EXPRESS="Create basic partition table and select target filesystems automatically"
   CFDISK="Curses based disk partition table manipulator"
   FDISK="Partition table manipulator"
@@ -49,34 +190,67 @@ partition_discs()
   HELP="Please create a boot and root partition."
   TITLE="Partitioning Menu"
 
-  DISC=$(menu_get_disc) &&
+  DISC=$(menu_get_disc) && [ -n "$DISC" ] &&
   PROG=`$DIALOG --title "$TITLE" --menu "$HELP" 0 0 0  \
           "express_mkpart" "$EXPRESS"                  \
           "cfdisk"  "$CFDISK"                          \
           "fdisk"   "$FDISK"                           \
-          "parted"  "$PARTED"` &&
-  PROMPT="Are you certain that you want to run $PROG on $DISC? (This will erase any partition selection you might have already performed)" &&
-  if confirm "$PROMPT"; then
-    unset PARTITIONS
-    $PROG $DISC
-    # regenerate list of block devices
-    block_devices init
-    if (( STEP == 3 )); then
-      (( STEP++ ))
-    fi
-    P_OK=\\Z2
+          "parted"  "$PARTED"` && [ -n "$PROG" ] || return
+
+  # it would refuse only after the disk is closed
+  if [ "$PROG" == "express_mkpart" ] && ! OUTPUT=$(DISK=$DISC; express_check_disk); then
+    msgbox "$OUTPUT"
+    return
   fi
+
+  QUESTION=$(partition_use_question "$DISC")
+  if [ -n "$QUESTION" ]; then
+    # asked also with confirmations off
+    lvm_ask "$QUESTION" || return
+  fi
+
+  if [ "$PROG" == "express_mkpart" ]; then
+    # it has its own summary
+    if [ -n "$QUESTION" ]; then
+      partition_close_disk "$DISC" || return
+    fi
+    express_mkpart "$DISC"
+    STATUS=$?
+    # A Cancel changes nothing, but the disk may have been closed above. When
+    # the selection is empty it can also have failed, with its own message.
+    if [ $STATUS == 0 ] || [ -n "$QUESTION" ] || [ ${#PARTITIONS[@]} == 0 ]; then
+      partition_restore
+    fi
+    [ $STATUS == 0 ] || return
+  else
+    PROMPT="Are you certain that you want to run $PROG on $DISC? (This will erase any partition selection you might have already performed)"
+    confirm "$PROMPT" || return
+    partition_close_disk "$DISC" || return
+    partition_clear_selection
+    $PROG "$DISC"
+    partition_restore
+    # on to step M, also when a later step was reached before
+    if (( STEP >= 3 )); then
+      STEP=4
+    fi
+  fi
+  P_OK=\\Z2
 }
 
 
+# fails when the question is left with Esc
 check_partition()
 {
+  local STATUS
   PROMPT="Check for errors?"
   case $1 in
     ext2|ext3|ext4|swap)
-      if confirm "$PROMPT" "--defaultno"; then
+      confirm "$PROMPT" "--defaultno"
+      STATUS=$?
+      if [ $STATUS == 0 ]; then
         echo "-c";
       fi
+      [ $STATUS != 255 ]
       ;;
     *)
       true
@@ -103,32 +277,42 @@ menu_select_partitions()
         msgbox "Unassigned partition $PART. You can now change the parameters for this partition if you wish."
         block_devices free $PART
         PARTITIONS=( "${PARTITIONS[@]:0:N}" "${PARTITIONS[@]:N+1}" )
+        partition_update_targets
         continue 2
       fi
     done
     FSYS=$(menu_get_filesystem)
     if [ -z "$FSYS" ]; then
       continue
-    fi &&
-
-    if [ "$FSYS" == "swap" ]; then
-      SWAP_ENABLED=1
     fi
 
-    MNTPNT=$(get_mount_point $FSYS) &&
+    # without a ROOT, get_mount_point answers a Cancel with /
+    MNTPNT=$(ROOT=- get_mount_point $FSYS)
+    if [ -z "$MNTPNT" ]; then
+      continue
+    fi
 
     PROMPT="$PART might already be formatted with the $FSYS filesystem and may contain data. Formatting it will destroy all the information on this partition. Are you sure you want to format it?"
-    if confirm "$PROMPT" "--defaultno"; then
-      FORMAT=yes
-      CHECK=$(check_partition $FSYS)
-    else
-      FORMAT=no
-    fi
-    MNT_OPTS=$(determine_mount_opts $PART $FSYS) &&
+    confirm "$PROMPT" "--defaultno"
+    case $? in
+      0)
+        FORMAT=yes
+        CHECK=$(check_partition $FSYS) || continue
+        ;;
+      # Esc
+      255)
+        continue
+        ;;
+      *)
+        FORMAT=no
+        CHECK=
+        ;;
+    esac
+    MNT_OPTS=$(determine_mount_opts $PART $FSYS)
     if [ "$MNTPNT" != "/" ]; then
       MNTPNT=${MNTPNT%%/}
     fi
-    FSCK_PASS=$(determine_fsck_pass $FSYS $MNTPNT) &&
+    FSCK_PASS=$(determine_fsck_pass $FSYS $MNTPNT)
     if [ "$FSYS" == "xfs" ]; then
       FORCE="-f"
     elif [[ "$FSYS" =~ ext[234] ]]; then
@@ -143,17 +327,7 @@ menu_select_partitions()
 
     PARTITIONS+=( "$PART:$MNTPNT:$FSYS:$MNT_OPTS:$FSCK_PASS:$CHECK:$FORCE:$FORMAT" )
 
-    if [ "$MNTPNT" == "/" ]; then
-      ROOT=$PART
-      # make sure BOOT is set to ROOT ... ->
-      if [ -z "$BOOT" ]; then
-        BOOT=$ROOT
-      fi
-    fi
-    if [ "$MNTPNT" == "/boot" ]; then
-      # ... -> except when this is a /boot partition
-      BOOT=$PART
-    fi
+    partition_update_targets
     block_devices use $PART
   done
 }
@@ -179,7 +353,8 @@ means that your root or boot filesystem should be ext2."
   fi
 
   if [ -n "$ROOT" ]; then
-    if (( STEP <= 4 )) ; then
+    # S is also locked when this is the first selection in a later step
+    if (( STEP <= 4 )) || [ "$S_OK" == "\\Z1" ]; then
       # Skip swapfile step if swap partition was set
       if [ -n "$SWAP_ENABLED" ]; then
         S_OK=\\Z2

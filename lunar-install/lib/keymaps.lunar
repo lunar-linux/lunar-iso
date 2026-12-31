@@ -30,15 +30,27 @@ keymap_error() {
 
 keymap_menu()
 {
-  local TITLE HELP
+  local TITLE HELP CHOICE OLD
 
   TITLE="Keymap Selection Menu"
   HELP="Please select your preferred key mapping."
-  KEYMAP=$($DIALOG --title "$TITLE" --default-item "${KEYMAP:-defkeymap}" --menu "$HELP" 22 60 16 $(show_keymaps))
+  CHOICE=$($DIALOG --title "$TITLE" --default-item "${KEYMAP:-defkeymap}" --menu "$HELP" 22 60 16 $(show_keymaps))
 
-  if [ -n "$KEYMAP" ]; then
+  # Cancel keeps the one from before: the installed system gets KEYMAP
+  if [ -n "$CHOICE" ]; then
+    KEYMAP=$CHOICE
     $DIALOG --infobox "Loading keymap '$KEYMAP'..." 0 0
     localectl set-keymap "$KEYMAP" || keymap_error
+    OLD=$PASSPHRASE_KEYMAP
+    if [ -z "$OLD" ]; then
+      # None was chosen before the passphrase, so the live system's default
+      # applied: us, which defkeymap also is.
+      OLD=defkeymap
+      [ "$KEYMAP" != "us" ] || OLD=us
+    fi
+    if [ -n "$PASSPHRASE" ] && [ "$OLD" != "$KEYMAP" ]; then
+      msgbox "Your passphrase was set with keymap $OLD. At boot you will type it with $KEYMAP."
+    fi
   fi
 
   C_OK=\\Z2
