@@ -87,7 +87,6 @@ install_kernels()
           U_OK=
           H_OK=
           V_OK=
-          G_OK=
           A_OK=
           break
         fi

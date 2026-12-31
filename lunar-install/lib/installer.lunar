@@ -29,7 +29,9 @@ are not vital but make your linux system more friendly
 to your users."
     SH[3]="You need to create partitions if you are installing on
 a new disc or in free space. If you want to delete other
-operating systems you will also need to partition your disc."
+operating systems you will also need to partition your disc.
+You can also encrypt partitions here, or combine them into
+LVM volume groups."
     SH[4]="You need to mount a filesystem so that Lunar Linux can be
 transferred to it. Usually you make 3 to 5 separate
 partitions like /boot, /var and /usr. After mounting
@@ -70,6 +72,10 @@ you've rebooted into your new system."
     P_HELP="Use fdisk or cfdisk to prepare hard drive partitions"
     W_LABEL="Setup Linux Software RAID"
     W_HELP="Linux software RAID can increase redundancy or speed of hard discs"
+    Y_LABEL="Encrypt a partition or volume (LUKS)"
+    Y_HELP="Protect data with a passphrase that is asked for at boot"
+    G_LABEL="Setup LVM volume groups and volumes"
+    G_HELP="Volumes can be added and resized after the installation"
     M_LABEL="Select target partitions"
     L_LABEL="Select boot loader"
     L_HELP="Select a boot loader to boot into Lunar"
@@ -124,17 +130,17 @@ you've rebooted into your new system."
   }
 
   if [ "$GUIDE" == "off" ]; then
-    CHOICES="X I C D E J P W M S T O L R U H V A Z"
+    CHOICES="X I C D E J P W Y G M S T O L R U H V A Z"
     STEPHELP="Step $STEP of $STEPS:"
   else
     case $STEP in
     1)  DEFAULT=I ; CHOICES="X I F" ;;
     2)              CHOICES="B C D E A J F" ;;
-    3)  DEFAULT=P ; CHOICES="B P W M F" ;;
-    4)  DEFAULT=M ; CHOICES="B P W M F" ;;
-    5)  DEFAULT=S ; CHOICES="B P W M S L T F" ;;
-    6)  DEFAULT=L ; CHOICES="B P W M S L T F" ;;
-    7)  DEFAULT=T ; CHOICES="B P W M S L T F" ;;
+    3)  DEFAULT=P ; CHOICES="B P W Y G M F" ;;
+    4)  DEFAULT=M ; CHOICES="B P W Y G M F" ;;
+    5)  DEFAULT=S ; CHOICES="B P W Y G M S L T F" ;;
+    6)  DEFAULT=L ; CHOICES="B P W Y G M S L T F" ;;
+    7)  DEFAULT=T ; CHOICES="B P W Y G M S L T F" ;;
     8)              CHOICES="B R O U H V Z" ;;
     esac
   fi
@@ -198,6 +204,8 @@ you've rebooted into your new system."
 
     P)  partition_discs        ;;
     W)  raid_setup             ;;
+    Y)  luks_setup                       ; DEFAULT=M ;;
+    G)  lvm_setup                        ; DEFAULT=M ;;
     M)  select_partitions      ;;
     L)  if [ -n "$BOOTLOADER_FAILED" ]; then
           # the system is installed, only the boot loader is missing:
