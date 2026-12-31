@@ -1,0 +1,218 @@
+#!/bin/bash
+#############################################################
+#                                                           #
+# portions Copyright 2001 by Kyle Sallee                    #
+# portions Copyright 2002 by Kagan Kongar                   #
+# portions Copyright 2002 by rodzilla                       #
+# portions Copyright 2003-2004 by tchan, kc8apf             #
+# portions Copyright 2004-2007 by Auke Kok                  #
+# portions Copyright 2008-2022 by Stefan Wold               #
+#                                                           #
+#############################################################
+#                                                           #
+# This file is released under the GPLv2                     #
+#                                                           #
+#############################################################
+
+
+# Storage functions without dialogs, for LVM and LUKS. What the commands
+# print goes to stderr, so a caller can log it and show why something failed.
+
+uefi_boot()
+{
+  [ -d "${EFI_FIRMWARE_DIR:-/sys/firmware/efi}" ]
+}
+
+
+storage_swap_mb()
+{ # DISK_MB
+  local MEM SWAP MAX
+  MEM=$(awk '$1 == "MemTotal:" { print $2 }' "${MEMINFO:-/proc/meminfo}")
+  SWAP=$(( (MEM / 128000 + 1) * 128 ))
+  if (( MEM > 8388608 )); then
+    SWAP=$(( SWAP + 2048 ))
+  else
+    SWAP=$(( SWAP * 2 ))
+  fi
+  MAX=$(( $1 / 10 ))
+  echo $(( SWAP > MAX ? MAX : SWAP ))
+}
+
+
+storage_available_gb()
+{ # DISK_MB SWAP_MB
+  # 489: up to the end of /boot; 24: GPT, LUKS and LVM overhead
+  local MB=$(( $1 - 489 - $2 - 24 ))
+  echo $(( MB > 0 ? MB / 1024 : 0 ))
+}
+
+
+storage_root_default()
+{ # GB: half of it, at least 20, never more than there is
+  local SIZE=$(( $1 / 2 ))
+  (( SIZE >= 20 )) || SIZE=20
+  echo $(( SIZE > $1 ? $1 : SIZE ))
+}
+
+
+# /dev/mapper/my--vg-my--lv -> /dev/my-vg/my-lv
+lvm_device_name()
+{
+  local NAME=${1#/dev/mapper/}
+  NAME=${NAME//--/$'\001'}
+  NAME=${NAME/-//}
+  echo "/dev/${NAME//$'\001'/-}"
+}
+
+
+storage_stack()
+{ # DEV
+  local LIST NAME TYPE
+  [ -n "$1" ] || return 1
+  LIST=$(lsblk -rnpso NAME,TYPE "$1") && [ -n "$LIST" ] || return 1
+  # keep the last of repeated lines: that one is below everything on it
+  awk '{ line[NR] = $0; last[$0] = NR }
+       END { for (n = 1; n <= NR; n++) if (last[line[n]] == n) print line[n] }' <<< "$LIST" |
+  while IFS=' ' read -r NAME TYPE; do
+    if [ "$TYPE" == "lvm" ]; then
+      NAME=$(lvm_device_name "$NAME")
+    fi
+    printf '%s\t%s\n' "$NAME" "$TYPE"
+  done
+}
+
+
+passphrase_problem()
+{ # TEXT
+  # bytes, not characters of the locale
+  local LC_ALL=C
+  if [[ $1 == *[!\ -~]* ]]; then
+    echo "Use only unaccented letters, digits, spaces and symbols."
+  elif (( ${#1} < 8 )); then
+    echo "Use at least 8 characters."
+  fi
+}
+
+
+lvm_name_problem()
+{ # TEXT
+  local LC_ALL=C
+  if [[ ! $1 =~ ^[A-Za-z][A-Za-z0-9_]{0,31}$ ]]; then
+    echo "Use a letter first, then letters, digits or _, 32 characters at most."
+  fi
+}
+
+
+# UUID of the volume group DEV belongs to, or nothing; with vg_name as FIELD
+# its name. Two groups can share a name and LVM refuses that name then, so
+# select a group with -S "vg_uuid=UUID".
+lvm_group_of()
+{ # DEV [FIELD]
+  pvs --noheadings -o "${2:-vg_uuid}" "$1" 2> /dev/null | tr -d ' '
+}
+
+
+luks_format()
+{ # DEV, passphrase on stdin
+  [ -n "$1" ] || return 1
+  wipefs -a "$1" < /dev/null >&2 &&
+    cryptsetup luksFormat -q --type luks2 --key-file=- "$1" >&2
+}
+
+
+# Also activates a complete volume group on DEV. When that fails, or the group
+# is incomplete, a line on stderr says so and the open still succeeds.
+luks_open()
+{ # DEV, passphrase on stdin
+  local N=0 VG NAME
+  [ -n "$1" ] || return 1
+  while dmsetup info "crypt$N" > /dev/null 2>&1; do
+    (( N++ ))
+  done
+  cryptsetup open --type luks --key-file=- "$1" "crypt$N" >&2 || return
+  udevadm settle > /dev/null 2>&1
+  # nothing else activates a group on it; an incomplete one stays off
+  VG=$(lvm_group_of "/dev/mapper/crypt$N")
+  if [ -n "$VG" ]; then
+    NAME=$(lvm_group_of "/dev/mapper/crypt$N" vg_name)
+    if [ "$(vgs --noheadings -o vg_missing_pv_count -S "vg_uuid=$VG" 2> /dev/null | tr -d ' ')" != "0" ]; then
+      echo "Volume group $NAME is incomplete, its volumes were not activated." >&2
+    elif ! vgchange -ay -S "vg_uuid=$VG" >&2; then
+      echo "Not all volumes of volume group $NAME could be activated." >&2
+    fi
+  fi
+  echo "crypt$N"
+}
+
+
+luks_close()
+{ # NAME
+  [ -n "$1" ] || return 1
+  cryptsetup close "$1" >&2
+}
+
+
+luks_erase()
+{ # NAME
+  local DEV
+  [ -n "$1" ] || return 1
+  # only known while it is open
+  DEV=$(cryptsetup status "$1" | awk '$1 == "device:" { print $2 }')
+  if [[ $DEV != /dev/* ]]; then
+    echo "Can't find the device below $1." >&2
+    return 1
+  fi
+  luks_close "$1" &&
+    cryptsetup erase -q "$DEV" < /dev/null >&2 &&
+    wipefs -a "$DEV" >&2
+}
+
+
+# "NAME TYPE" of DEV and everything on it, the uppermost first, DEV last
+storage_users()
+{ # DEV
+  lsblk -rnpo NAME,TYPE "$1" |
+    awk '{ line[NR] = $0 }
+         END { for (n = NR; n > 0; n--) if (!seen[line[n]]++) print line[n] }'
+}
+
+
+# After a failure the rest stays closed, also volumes on other disks: the
+# caller must rescan and activate the complete groups again.
+storage_close_disk()
+{ # DISK
+  local IFS=$'\t\n' LINE NAME VG LVS LV USERS STATUS=0
+  # groups dealt with here or by a caller: a group can have a disk on one of
+  # its own volumes
+  local CLOSING_VGS=$CLOSING_VGS
+  [ -n "$1" ] || return 1
+  USERS=$(storage_users "$1")
+  [ -n "$USERS" ] || return 1
+  for LINE in $USERS; do
+    NAME=${LINE% *}
+    VG=$(lvm_group_of "$NAME")
+    if [ -n "$VG" ] && [[ " $CLOSING_VGS " != *" $VG "* ]]; then
+      CLOSING_VGS+=" $VG"
+      LVS=$(lvs --noheadings -o lv_path -S "vg_uuid=$VG && lv_active=active" | tr -d ' ')
+      # its volumes can be on another disk, with LUKS on them
+      for LV in $LVS; do
+        storage_close_disk "$LV" || STATUS=1
+      done
+      if [ -n "$LVS" ]; then
+        vgchange -an -S "vg_uuid=$VG" >&2 || STATUS=1
+      fi
+    fi
+    # LUKS on a volume may have been closed with its group
+    if [ "${LINE##* }" == "crypt" ] && dmsetup info "${NAME##*/}" > /dev/null 2>&1; then
+      luks_close "${NAME##*/}" || STATUS=1
+    fi
+  done
+  # a volume of a group that LVM doesn't report
+  if [ $STATUS == 0 ]; then
+    for LINE in $(storage_users "$1" | sed '$d' | grep -E ' (crypt|lvm)$'); do
+      echo "${LINE% *} is still open." >&2
+      STATUS=1
+    done
+  fi
+  return $STATUS
+}
