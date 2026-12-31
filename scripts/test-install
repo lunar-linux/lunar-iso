@@ -845,6 +845,36 @@ echo "group disks: $(pvs --noheadings -o pv_name | xargs)"
 echo "swap on: $(for s in $(swapon --noheadings --show=NAME); do [ -b "$s" ] && lsblk -dnpro NAME "$s" || echo "$s"; done | xargs)"
 echo "marker: $(cat /home/'"$MARKER_FILE"' 2> /dev/null)"
 '
+# The passphrase must not be in a file or on the command line, and no key file
+# may open the disk instead of it: systemd takes the one in cryptsetup-keys.d
+# by itself. "none" only when a check ran and found nothing. The guest agent
+# logs these commands to the journal: the passphrase is split
+[ -z "$PASSPHRASE" ] ||
+  STORAGE_CHECKS+='found() {
+  local out rc
+  out=$("$@" 2>&1)
+  rc=$?
+  [ $rc -le 1 ] || out+=" (the check failed: $rc)"
+  echo "${out:-none}" | tr "\n" " " | sed "s/ *$//"
+}
+key_files() {
+  local d i list
+  for d in /etc/cryptsetup-keys.d /run/cryptsetup-keys.d; do
+    [ ! -e $d ] || find $d ! -type d || return 2
+  done
+  grep -Eo "[^ ]*luks[.]key=[^ ]*" /proc/cmdline
+  [ $? -le 1 ] || return 2
+  list=$(find /boot -type f -name "initr*") && [ -n "$list" ] || { echo "no initramfs in /boot"; return 2; }
+  for i in $list; do
+    list=$(lsinitrd "$i" 2>&1) && grep -Eq " init( |$)" <<< "$list" ||
+      { echo "can not list $i: $(tail -n 1 <<< "$list")"; return 2; }
+    list=$(grep -E "luks[.]key=|cryptsetup-keys[.]d/|[.]key$|keyfile" <<< "$list") && echo "$i: $list"
+  done
+  return 0
+}
+echo "passphrase in: $(found grep -rlF --exclude-dir=journal "'"${PASSPHRASE:0:4}"'""'"${PASSPHRASE:4}"'" /proc/cmdline /etc /boot /root /var/log)"
+echo "key files: $(found key_files)"
+'
 CHECKS='echo "state: $(systemctl is-system-running --wait)"
 echo "kernel: $(uname -rm)"
 echo "cmdline: $(cat /proc/cmdline)"
@@ -928,6 +958,12 @@ if [ -n "$LAYOUT$SCENARIO" ]; then
   if [ -n "$HOME_ON" ]; then
     LINE=$(echo "$OUT" | sed -n 's/^home: //p' | tr -s ' ')
     [ "$LINE" = "$HOME_ON ext4" ] || PROBLEMS+=("/home is \"$LINE\", not $HOME_ON ext4")
+  fi
+  if [ -n "$PASSPHRASE" ]; then
+    LINE=$(echo "$OUT" | sed -n 's/^passphrase in: //p')
+    [ "$LINE" = none ] || PROBLEMS+=("the passphrase was left behind in: ${LINE:-(not checked)}")
+    LINE=$(echo "$OUT" | sed -n 's/^key files: //p')
+    [ "$LINE" = none ] || PROBLEMS+=("there are key files: ${LINE:-(not checked)}")
   fi
   if [ "$SCENARIO" = keep ]; then
     LINE=$(echo "$OUT" | sed -n 's/^marker: //p')

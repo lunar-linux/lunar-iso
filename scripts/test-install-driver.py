@@ -30,14 +30,21 @@ START = time.time()         # for the timestamps in the output
 # Cursor movements separate words; colours and charset switches can sit in
 # the middle of a word (dialog colours the hotkey letter of a button).
 MOVE = re.compile(rb'\x1b\[[0-9;?]*[ABCDEFGHJKdf]')
-ESC = re.compile(rb'\x1b(\[[0-9;?]*[ -/]*[@-~]|[()][0-9A-Za-z]|[=>78DEHM]|\][^\x07]*\x07)')
+ESC = re.compile(rb'\x1b(\[[0-?]*[ -/]*[@-~]|[()][0-9A-Za-z]|[=>78DEHM]|\][^\x07\x1b]*(?:\x07|\x1b\\))')
+
+# an escape sequence the rest of which is still to come
+PARTIAL = re.compile(rb'\x1b(\[[0-?]*[ -/]*|[()]|\][0-9][^\x07\x1b]*\x1b?|\])?\Z')
+
+def die(why):
+    """The end of the test. scripts/run-tests looks for this marker"""
+    sys.exit("driver: FAIL: " + why)
 
 class Screen:
     """What the terminal shows. The stream of text is not enough for lists:
     which entry is selected is an attribute, and dialog redraws only what
     changes."""
-    TOKEN = re.compile(rb'\x1b\[([0-9;?]*)[ -/]*([@-~])|\x1b[()][0-9A-Za-z]|\x1b([=>78DEHMc])'
-                       rb'|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|([\x00-\x1f\x7f])|([^\x00-\x1f\x7f]+)')
+    TOKEN = re.compile(rb'\x1b\[([0-?]*)[ -/]*([@-~])|\x1b[()][0-9A-Za-z]|\x1b([=>78DEHMc])'
+                       rb'|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|([\x00-\x1a\x1c-\x1f\x7f])|([^\x00-\x1f\x7f]+)')
     BLANK = (' ', False, False)         # character, highlighted, line drawing
 
     def __init__(self, rows=24, cols=80):
@@ -48,6 +55,7 @@ class Screen:
         self.top, self.bottom = 0, rows - 1
         self.hi = self.acs = self.insert = False
         self.clears = 0                 # every dialog clears the screen first
+        self.codes = set()              # of the CSI sequences seen
         self.pending = b''
         self.utf8 = codecs.getincrementaldecoder('utf-8')('replace')
 
@@ -56,8 +64,8 @@ class Screen:
         i = 0
         while i < len(data):
             m = self.TOKEN.match(data, i)
-            if not m:                   # an incomplete escape sequence, or none
-                if len(data) - i < 64:
+            if not m:
+                if PARTIAL.match(data, i) and len(data) - i < 400:
                     break
                 i += 1
                 continue
@@ -132,13 +140,14 @@ class Screen:
             else:
                 self.y = max(self.y - 1, 0)
         elif c == b'c':
-            clears = self.clears
+            clears, codes = self.clears, self.codes
             self.__init__(self.rows, self.cols)
-            self.clears = clears + 1
+            self.clears, self.codes = clears + 1, codes
 
     def csi(self, args, c):
-        if args.startswith('?'):
-            return
+        self.codes.add(c)
+        if not re.fullmatch('[0-9;]*', args):
+            return                      # private, or not for the screen
         nums = [int(a) if a else 0 for a in args.split(';')]
         n = max(nums[0], 1)
         row, x = self.cells[self.y], min(self.x, self.cols - 1)
@@ -271,7 +280,7 @@ class Term:
                 break
             except OSError:
                 if time.time() > deadline:
-                    sys.exit("driver: can't connect to " + sock_path)
+                    die("can't connect to " + sock_path)
                 time.sleep(1)
         self.log = open(log_path, 'ab')
         self.raw = b''
@@ -287,15 +296,14 @@ class Term:
             return False
         data = self.s.recv(65536)
         if not data:
-            sys.exit("driver: serial connection closed")
+            die("serial connection closed")
         self.log.write(data)
         self.log.flush()
         self.screen.feed(data)
         self.raw += data
-        # keep a trailing, possibly incomplete escape sequence for later
-        cut = self.raw.rfind(b'\x1b')
-        if cut < 0 or len(self.raw) - cut > 32 or ESC.match(self.raw, cut):
-            cut = len(self.raw)
+        # keep an incomplete escape sequence at the end for later
+        m = PARTIAL.search(self.raw)
+        cut = m.start() if m and len(self.raw) - m.start() < 400 else len(self.raw)
         chunk, self.raw = self.raw[:cut], self.raw[cut:]
         chunk = ESC.sub(b'', MOVE.sub(b' ', chunk)).replace(b'\x0e', b'').replace(b'\x0f', b'')
         chunk = re.sub(rb'[\x00-\x08\x0b-\x1f\x7f]', b' ', chunk)
@@ -308,7 +316,7 @@ class Term:
             if u in shown:
                 time.sleep(0.7)         # the rest of the box
                 self._read(0)
-                sys.exit("driver: the installer shows '%s': %s" % (u, self.screen.dialog()[:900]))
+                die("the installer shows '%s': %s" % (u, self.screen.dialog()[:900]))
 
     def see(self, want, timeout=60, fail=()):
         """Wait for a new dialog with one of the strings in want, also when
@@ -320,7 +328,7 @@ class Term:
             shown = self.screen.dialog() if self.screen.clears > self.drawn else ''
             for f in fail:
                 if f in shown:
-                    sys.exit("driver: found '%s' on the screen: %s" % (f, shown[:900]))
+                    die("found '%s' on the screen: %s" % (f, shown[:900]))
             hits = [w for w in want if w in shown]
             if hits:
                 print("driver: %4ds saw '%s'" % (time.time() - START, hits[0]), flush=True)
@@ -331,8 +339,8 @@ class Term:
                 return hits[0]
             left = deadline - time.time()
             if left <= 0:
-                sys.exit("driver: timed out after %ds waiting for %s; the screen shows: %s"
-                         % (timeout, want, self.screen.dialog()[:900] or self.text[-200:].strip()))
+                die("timed out after %ds waiting for %s; the screen shows: %s"
+                    % (timeout, want, self.screen.dialog()[:900] or self.text[-200:].strip()))
             self._read(min(left, 1))
 
     def key(self, keys, state):
@@ -371,7 +379,7 @@ class Term:
                 if turned:
                     break
                 move, turned = (UP if move == DOWN else DOWN), True
-        sys.exit("driver: can't select '%s' in the list: %s" % (tag, seen or self.screen.dialog()[:900]))
+        die("can't select '%s' in the list: %s" % (tag, seen or self.screen.dialog()[:900]))
 
     def press(self, label):
         """Press the button with this label"""
@@ -380,7 +388,7 @@ class Term:
                 self.send(ENTER)
                 return
             self.key(TAB, self.screen.button)
-        sys.exit("driver: no button '%s': %s" % (label, self.screen.dialog()[:900]))
+        die("no button '%s': %s" % (label, self.screen.dialog()[:900]))
 
     def expect(self, want, timeout, fail=()):
         """Wait for one of the strings in want; die on a string in fail."""
@@ -393,7 +401,7 @@ class Term:
             self.check_unwanted()
             for f in fail:
                 if f in seen:
-                    sys.exit("driver: found '%s' on the console" % f)
+                    die("found '%s' on the console" % f)
             hits = [(seen.find(w), w) for w in want if w in seen]
             if hits:
                 idx, w = min(hits)
@@ -412,8 +420,8 @@ class Term:
                 report = now + 60
             left = deadline - now
             if left <= 0:
-                sys.exit("driver: timed out after %ds waiting for %s; screen: ...%s"
-                         % (timeout, want, self.text[-200:].strip()))
+                die("timed out after %ds waiting for %s; screen: ...%s"
+                    % (timeout, want, self.text[-200:].strip()))
             self._read(min(left, 1))
 
     def send(self, keys):
@@ -445,7 +453,7 @@ def raid(ndisks):
     # order: the kernel names don't always follow it
     disks = prep()
     if len(disks) != ndisks:
-        sys.exit("driver: expected %d disks from the partitioning, got %s" % (ndisks, disks))
+        die("expected %d disks from the partitioning, got %s" % (ndisks, disks))
     members = [part(d, 2) for d in disks]
     t.send('W'); t.send(ENTER)          # W: software RAID
     t.expect('Create a new RAID array', 60)
@@ -476,7 +484,7 @@ def raid(ndisks):
              ('[y/N]', 'Initialization and starting of the RAID array failed'))
     md = re.search(r'Initialization of (md\d+) succeeded', t.screen.dialog())
     if not md:
-        sys.exit("driver: the array was not started: " + t.screen.dialog()[:900])
+        die("the array was not started: " + t.screen.dialog()[:900])
     t.send(ENTER)                       # the success message
     t.expect('Create a new RAID array', 60)
     t.send(TAB); t.send(ENTER)          # Exit
@@ -517,7 +525,7 @@ def guided():
         t.send(ENTER)                   # the size it proposes
     t.see('will be erased', fail=('Size of the root volume', 'Passphrase'))
     if ('encrypted' in t.screen.dialog()) != layout.startswith('encrypted'):
-        sys.exit("driver: wrong summary for the layout %s: %s" % (layout, t.screen.dialog()[:900]))
+        die("wrong summary for the layout %s: %s" % (layout, t.screen.dialog()[:900]))
     t.send(ENTER)                       # yes, the default
 
 def new_passphrase():
@@ -534,7 +542,7 @@ def opened(dev, text, name):
     """The message after encrypting or unlocking dev, back to the menu"""
     t.see(text, 120, ('Passphrase for',))
     if '%s /dev/mapper/%s.' % (text, name) not in t.screen.dialog():
-        sys.exit("driver: %s should be open as %s: %s" % (dev, name, t.screen.dialog()[:900]))
+        die("%s should be open as %s: %s" % (dev, name, t.screen.dialog()[:900]))
     t.send(ENTER)
     t.see('Please select a partition, RAID array or volume')
 
@@ -578,7 +586,7 @@ def raid_lvm(md):
     t.choose('New group')
     t.see('Name of the new volume group')
     if not any(text == 'lunar' for text in input_fields()):
-        sys.exit("driver: the name lunar is not proposed: " + t.screen.dialog()[:900])
+        die("the name lunar is not proposed: " + t.screen.dialog()[:900])
     t.send(ENTER)
     t.see('Disks for volume group lunar')
     t.choose('/dev/mapper/crypt0', ' ')
@@ -586,7 +594,7 @@ def raid_lvm(md):
         pass
     ticked = [text for text, _ in t.screen.entries() if re.match(r'\[\S\] ', text)]
     if len(ticked) != 1 or '/dev/mapper/crypt0' not in ticked[0]:
-        sys.exit("driver: crypt0 alone should be ticked: %s" % t.screen.entries())
+        die("crypt0 alone should be ticked: %s" % t.screen.entries())
     t.send(ENTER)
     t.see('LVM volume groups')
     t.choose('lunar')
@@ -638,7 +646,7 @@ def prep():
     r = subprocess.run(['bash', '-c', env['RAID_PREP']], capture_output=True, text=True)
     print("driver: partitioned the disks: " + (r.stdout.strip() or r.stderr.strip()), flush=True)
     if r.returncode != 0:
-        sys.exit("driver: partitioning through the guest agent failed")
+        die("partitioning through the guest agent failed")
     # "parts: root=/dev/sda2 ..." (-M)
     m = re.search(r'parts:((?: \w+=/dev/\w+)+)', r.stdout)
     parts.update(p.split('=') for p in (m.group(1).split() if m else []))
@@ -700,17 +708,24 @@ QUESTION = 'enter passphrase for'
 
 def serial_passphrase():
     if t.expect([QUESTION, 'login:'], 600) != QUESTION:
-        sys.exit("driver: the system started without asking for the passphrase")
+        die("the system started without asking for the passphrase")
     t.send(passphrase + '\r')
     print("driver: %4ds entered the passphrase on the serial console" % (time.time() - START), flush=True)
 
 SECOND = "the passphrase was asked for a second time (it was wrong, or another device asks for its own)"
 
 def monitor(command):
+    """Run a monitor command: did it work, and what it said. qm monitor exits
+    0 on an error too and writes it to stderr"""
     r = subprocess.run(['bash', '-c', env['MONITOR'], 'monitor', command], capture_output=True, text=True)
-    if r.returncode != 0:
-        sys.exit("driver: the monitor command '%s' failed: %s" % (command, (r.stderr or r.stdout).strip()))
-    return r.stdout.strip()
+    said = (r.stdout + r.stderr).strip()
+    return r.returncode == 0 and not re.search(r'\berror\b', said, re.I), said
+
+def sendkey(key):
+    # never again after an error: the key may have arrived
+    ok, said = monitor('sendkey ' + key)
+    if not ok:
+        die("the monitor command 'sendkey %s' failed: %s" % (key, said[-600:]))
 
 def installed():
     """Does the guest agent of the installed system answer?"""
@@ -720,11 +735,13 @@ def installed():
 def key_name(c):
     if 'a' <= c <= 'z' or '0' <= c <= '9':
         return c
-    sys.exit("driver: can't type '%s' with sendkey: use lower case letters and digits" % c)
+    die("can't type '%s' with sendkey: use lower case letters and digits" % c)
+
+fonts = []                          # those found, for the log
 
 def questions(ppm):
     """The passphrase questions in a screenshot of a text console: for each,
-    whether something was typed (a row of equal characters, the asterisks).
+    whether something was typed (a row of equal characters, asterisks or bullets).
 
     There is no text to read, only pixels, and the font isn't known. But equal
     characters have equal pixels: find the cells that are equal and different
@@ -753,21 +770,26 @@ def questions(ppm):
                                      for n in rest))
                     break
         if found:
+            if (w, h) not in fonts:
+                fonts.append((w, h))
+                print("driver: the VGA console has a %dx%d font" % (w, h), flush=True)
             return found
     return []
 
 def vga_questions(folder):
     path = os.path.join(folder, 'screen.ppm')
-    if os.path.exists(path):
-        os.unlink(path)
-    said = monitor('screendump ' + path)
-    for _ in range(10):                 # until all of it is written
-        try:
-            with open(path, 'rb') as f:
-                return questions(f.read())
-        except (OSError, ValueError):
-            t._read(0.2)
-    sys.exit("driver: no screenshot of the VGA console: " + (said or 'screendump wrote nothing'))
+    for _ in range(3):                  # the monitor can be slow to answer
+        if os.path.exists(path):
+            os.unlink(path)
+        ok, said = monitor('screendump ' + path)
+        for _ in range(10 if ok else 0):    # until all of it is written
+            try:
+                with open(path, 'rb') as f:
+                    return questions(f.read())
+            except (OSError, ValueError):
+                t._read(0.2)
+        t._read(1)
+    die("no screenshot of the VGA console: " + (said[-600:] or 'screendump wrote nothing'))
 
 def vga_passphrase(folder):
     """Type the passphrase at the question on the VGA console, once, and watch
@@ -778,29 +800,30 @@ def vga_passphrase(folder):
         n += 1
         # The live system can't be meant: INSTALLED tells them apart
         if n % 5 == 0 and installed():
-            sys.exit("driver: the system started without asking for the passphrase")
+            die("the system started without asking for the passphrase")
         if time.time() > deadline:
-            sys.exit("driver: no question for the passphrase on the VGA console after 10 minutes")
+            die("no question for the passphrase on the VGA console after 10 minutes")
         t._read(1)
     print("driver: %4ds the VGA console asks for the passphrase" % (time.time() - START), flush=True)
     time.sleep(1)
     for c in passphrase:
-        monitor('sendkey ' + key_name(c))
+        sendkey(key_name(c))
         time.sleep(0.1)
-    monitor('sendkey ret')
+    sendkey('ret')
     print("driver: %4ds typed the passphrase on the VGA console" % (time.time() - START), flush=True)
     typed, echoed, waiting = time.time(), False, 0
     while not installed():
         shown = vga_questions(folder)
         echoed = echoed or any(shown)
         # a question without asterisks waits. Several times in a row, as the
-        # keys may still be on their way
+        # keys may still be on their way. When no asterisks were ever seen, a
+        # message may have covered them: give the boot time to finish
         waiting = waiting + 1 if not all(shown) else 0
-        if waiting >= 3 and time.time() - typed > 8:
-            sys.exit("driver: " + (SECOND if echoed else "the VGA console still asks for the passphrase: "
-                                   "the keys didn't arrive, or it asks for a second time"))
+        if waiting >= 3 and time.time() - typed > (8 if echoed else 120):
+            die(SECOND if echoed else "the VGA console still asks for the passphrase: "
+                "the keys didn't arrive, or it asks for a second time")
         if time.time() - typed > 600:
-            sys.exit("driver: the system isn't up 10 minutes after the passphrase was typed")
+            die("the system isn't up 10 minutes after the passphrase was typed")
         t._read(2)
 
 def unlock():
@@ -815,9 +838,9 @@ def unlock():
         start = time.time()
         while not installed():
             if QUESTION in t.text[t.pos:]:
-                sys.exit("driver: " + SECOND)
+                die(SECOND)
             if time.time() - start > 600:
-                sys.exit("driver: the system isn't up 10 minutes after the passphrase was entered")
+                die("the system isn't up 10 minutes after the passphrase was entered")
             t._read(2)
     print("driver: %4ds the system is up after one question for the passphrase" % (time.time() - START), flush=True)
 
@@ -900,7 +923,7 @@ def drive(sock_path, log_path, phase):
             r = subprocess.run(['bash', '-c', env['RAID_FIX']], capture_output=True, text=True)
             print("driver: made partition 1 BIOS boot: " + (r.stdout.strip() or r.stderr.strip()), flush=True)
             if r.returncode != 0:
-                sys.exit("driver: fixing the partition types through the guest agent failed")
+                die("fixing the partition types through the guest agent failed")
             t.send('B'); t.send(ENTER)      # back to step 7
             t.expect('Step 7 of 8', 60)
             t.send('L'); t.send(ENTER)
@@ -924,7 +947,7 @@ def drive(sock_path, log_path, phase):
         t.send(password + ENTER)
         t.expect('Reboot now?', 60, ('No boot loader is installed',))
         t.send('y')                         # the default is no
-        print("driver: installation done, rebooting", flush=True)
+        print("driver: installation done, rebooting (terminal codes seen: %s)" % ' '.join(sorted(t.screen.codes)), flush=True)
 
     elif phase == 'capture':
         # record the console into the log until killed
@@ -938,7 +961,7 @@ def drive(sock_path, log_path, phase):
         if passphrase:
             serial_passphrase()
             if t.expect(['login:', QUESTION], 600) == QUESTION:
-                sys.exit("driver: " + SECOND)
+                die(SECOND)
         else:
             t.expect('login:', 600)
         t.send('root' + ENTER)
@@ -949,12 +972,12 @@ def drive(sock_path, log_path, phase):
         t.send("echo LOGIN''OK" + ENTER)
         t.expect(['LOGINOK', 'Login incorrect'], 60)
         if 'Login incorrect' in t.text[max(0, t.pos - 20):t.pos]:
-            sys.exit("driver: root login failed")
+            die("root login failed")
         # password hashes and root's home must not be readable by others
         t.send("[ $(stat -c %a /etc/shadow) = 600 ] && [ $(stat -c %a /root) = 700 ]"
                " && echo PERMS''OK || { stat -c '%a %n' /etc/shadow /root; echo PERMS''BAD; }" + ENTER)
         if t.expect(['PERMSOK', 'PERMSBAD'], 60) == 'PERMSBAD':
-            sys.exit("driver: /etc/shadow or /root has the wrong mode")
+            die("/etc/shadow or /root has the wrong mode")
         print("driver: /etc/shadow is 0600 and /root 0700", flush=True)
         if env.get('RAID'):
             # the array as root sees it, into the serial log
