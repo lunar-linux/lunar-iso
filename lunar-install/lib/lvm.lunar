@@ -1,0 +1,536 @@
+#!/bin/bash
+#############################################################
+#                                                           #
+# portions Copyright 2001 by Kyle Sallee                    #
+# portions Copyright 2002 by Kagan Kongar                   #
+# portions Copyright 2002 by rodzilla                       #
+# portions Copyright 2003-2004 by tchan, kc8apf             #
+# portions Copyright 2004-2007 by Auke Kok                  #
+# portions Copyright 2008-2022 by Stefan Wold               #
+#                                                           #
+#############################################################
+#                                                           #
+# This file is released under the GPLv2                     #
+#                                                           #
+#############################################################
+
+
+# The LVM screen (step G). Two groups can share a name, so a group is always
+# selected by its UUID; the name is only shown.
+
+# UUID:NAME:SIZE:FREE:MISSING_DISKS:EXPORTED of all groups, or of the one with
+# UUID; EXPORTED is "exported" or empty
+lvm_groups()
+{ # [UUID]
+  local SELECT=()
+  [ -z "$1" ] || SELECT=( -S "vg_uuid=$1" )
+  vgs --noheadings --units b --nosuffix --separator : \
+    -o vg_uuid,vg_name,vg_size,vg_free,vg_missing_pv_count,vg_exported \
+    "${SELECT[@]}" 2>> "$LOG" | tr -d ' ' | LC_ALL=C sort -t: -k2,2
+}
+
+
+# UUID:NAME:SIZE:ACTIVE:PATH of the volumes in a group; fails when lvs does.
+# LVM lists none, without an error, when the group is exported.
+lvm_volumes()
+{ # GROUP_UUID
+  lvs --noheadings --units b --nosuffix --separator : \
+    -o lv_uuid,lv_name,lv_size,lv_active,lv_path \
+    -S "vg_uuid=$1" 2>> "$LOG" | tr -d ' ' | LC_ALL=C sort -t: -k2,2
+  return "${PIPESTATUS[0]}"
+}
+
+
+# Names of the volumes that lvremove would delete together with this one: the
+# thin volumes of a pool, the snapshots of an origin, and thin volumes based on
+# a volume outside their pool. A thin snapshot of a thin volume is independent.
+# Fails when that isn't known.
+lvm_volume_users()
+{ # UUID
+  local LIST
+  LIST=$(lvs --noheadings --separator : -o lv_uuid,lv_name,pool_lv_uuid,origin_uuid) || return 1
+  tr -d ' ' <<< "$LIST" | LC_ALL=C sort -t: -k2,2 |
+    awk -F: -v uuid="$1" '
+      { name[NR] = $2; pool[NR] = $3; origin[NR] = $4 }
+      $1 == uuid { found = 1; thin = ($3 != "") }
+      END {
+        if (uuid == "" || !found) exit 1
+        for (n = 1; n <= NR; n++)
+          if (pool[n] == uuid || (origin[n] == uuid && !(thin && pool[n] != ""))) {
+            printf "%s%s", separator, name[n]
+            separator = ", "
+          }
+      }'
+}
+
+
+# DEV:SIZE of the disks in a group, without the missing ones
+lvm_disks()
+{ # GROUP_UUID
+  pvs --noheadings --units b --nosuffix --separator : -o pv_name,dev_size \
+    -S "vg_uuid=$1" 2>> "$LOG" | tr -d ' ' | grep '^/' | sort -V
+}
+
+
+lvm_group_exists()
+{ # NAME
+  lvm_groups | cut -d: -f2 | grep -qxF -- "$1"
+}
+
+
+# the mount point DEV has in step M; fails when it has none
+lvm_mount_point()
+{ # DEV
+  local RECORD DEV
+  [ -n "$1" ] || return 1
+  for RECORD in "${PARTITIONS[@]}"; do
+    DEV=${RECORD%%:*}
+    # -ef: step M also takes a name typed by hand, such as /dev/mapper/...
+    if [ "$DEV" == "$1" ] || [ "$DEV" -ef "$1" ]; then
+      RECORD=${RECORD#*:}
+      echo "${RECORD%%:*}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+
+# why a group can't be changed, or nothing
+lvm_group_problem()
+{ # NAME MISSING_DISKS EXPORTED
+  if [ "$2" != "0" ]; then
+    echo "Volume group $1 is incomplete, a disk is missing. It can't be changed here."
+  elif [ -n "$3" ]; then
+    echo "Volume group $1 is exported. It can't be changed here."
+  fi
+}
+
+
+# why a volume can't be deleted, or nothing
+lvm_volume_problem()
+{ # NAME ACTIVE PATH
+  local MNT CRYPT
+  # an inactive volume isn't in use, and its path can be that of a volume in
+  # another group with the same name
+  [ "$2" == "active" ] && [ -n "$3" ] || return 0
+  if MNT=$(lvm_mount_point "$3"); then
+    echo "Volume $1 is selected in step M ($MNT). Unassign it there first."
+    return
+  fi
+  # the last one is directly on the volume
+  CRYPT=$(storage_users "$3" 2>> "$LOG" | awk '$2 == "crypt" { name = $1 } END { print name }')
+  if [ -n "$CRYPT" ]; then
+    echo "Volume $1 is open as ${CRYPT##*/}. Close it first (step Y)."
+  fi
+}
+
+
+lvm_is_encrypted()
+{ # DEV
+  storage_stack "$1" 2>> "$LOG" | grep -q $'\tcrypt$'
+}
+
+
+# true when DEV sits on a volume of the group: with DEV as its disk, the group
+# could never be opened again
+lvm_is_inside_group()
+{ # DEV GROUP_UUID
+  local STACK NAME
+  [ -n "$2" ] || return 1
+  STACK=$(storage_stack "$1" 2>> "$LOG")
+  [[ $STACK == *$'\t'lvm* ]] || return 1
+  # the disks of the group are below its volume
+  for NAME in $(cut -f1 <<< "$STACK"); do
+    if [ "$(lvm_group_of "$NAME")" == "$2" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+
+# devices that can join the group, or a new one without GROUP_UUID
+lvm_candidates()
+{ # [GROUP_UUID]
+  local DEV USERS SIZE
+  for DEV in $(block_devices list part; block_devices list other); do
+    # more than one line: something is on it, such as partitions on an array
+    USERS=$(storage_users "$DEV" 2>> "$LOG")
+    case $USERS in
+      *$'\n'*) continue ;;
+      *' part'|*' raid'[0-9]*|*' linear'|*' crypt') ;;
+      *) continue ;;
+    esac
+    SIZE=$(blockdev --getsize64 "$DEV" 2>> "$LOG")
+    if (( ${SIZE:-0} >= 33554432 )) && ! is_storage_member "$DEV" &&
+        ! lvm_mount_point "$DEV" > /dev/null && ! lvm_is_inside_group "$DEV" "$1"; then
+      echo "$DEV:$SIZE"
+    fi
+  done
+}
+
+
+# asked also with CONFIRM=off, unlike confirm
+lvm_ask()
+{ # QUESTION
+  $DIALOG --cr-wrap --defaultno --yesno "$1" $(( ${#1} / 55 + 7 )) 60
+}
+
+
+lvm_input()
+{ # TEXT DEFAULT
+  $DIALOG --inputbox "$1" 0 0 "$2"
+}
+
+
+# Run a command that changes something; when it fails, show why.
+lvm_try()
+{ # WHAT COMMAND...
+  local WHAT=$1 OUTPUT STATUS
+  shift
+  OUTPUT=$("$@" < /dev/null 2>&1)
+  STATUS=$?
+  if [ -n "$OUTPUT" ]; then
+    echo "$OUTPUT" >> "$LOG"
+  fi
+  block_devices rescan
+  if [ $STATUS != 0 ]; then
+    $DIALOG --cr-wrap --msgbox "$WHAT failed:
+$(tail -n 8 <<< "$OUTPUT")
+The full output is in $LOG." 0 0
+  fi
+  return $STATUS
+}
+
+
+lvm_wipe()
+{ # DEV...
+  local DEV
+  [ $# -gt 0 ] || return 1
+  for DEV in "$@"; do
+    [ -n "$DEV" ] && wipefs -a "$DEV" || return 1
+  done
+}
+
+
+lvm_create_group()
+{ # NAME DEV...
+  lvm_wipe "${@:2}" && vgcreate -y "$@"
+}
+
+
+# vgextend and lvcreate take a group only by name. With just its own disks
+# visible to them, that can't be another group with the same name. Sets VISIBLE
+# of the caller; fails without disks, as every disk would be visible then.
+lvm_only_disks()
+{ # GROUP_UUID [NEW_DEV...]
+  local DEV DISKS
+  DISKS=$(lvm_disks "$1" | cut -d: -f1)
+  if [ -z "$DISKS" ]; then
+    echo "The disks of the group could not be found." >&2
+    return 1
+  fi
+  VISIBLE=()
+  for DEV in $DISKS "${@:2}"; do
+    VISIBLE+=( --devices "$DEV" )
+  done
+}
+
+
+lvm_extend_group()
+{ # GROUP_UUID NAME DEV...
+  local VISIBLE
+  lvm_only_disks "$1" "${@:3}" && lvm_wipe "${@:3}" &&
+    vgextend -y "${VISIBLE[@]}" "${@:2}"
+}
+
+
+lvm_create_volume()
+{ # GROUP_UUID GROUP NAME SIZE_OPTION SIZE
+  local VISIBLE
+  lvm_only_disks "$1" && lvcreate -y -W y "${VISIBLE[@]}" "$4" "$5" -n "$3" "$2"
+}
+
+
+# lvremove and vgremove with -S succeed also when they remove nothing, so look
+# afterwards.
+lvm_remove_volume()
+{ # UUID
+  local USERS LEFT
+  [ -n "$1" ] || return 1
+  USERS=$(lvm_volume_users "$1") || return 1
+  if [ -n "$USERS" ]; then
+    echo "It is used by other volumes: $USERS." >&2
+    return 1
+  fi
+  lvremove -y -S "lv_uuid=$1" || return
+  if ! LEFT=$(lvs --noheadings -o lv_uuid) || [[ $LEFT == *"$1"* ]]; then
+    echo "The volume was not removed." >&2
+    return 1
+  fi
+}
+
+
+lvm_remove_group()
+{ # UUID
+  local DISKS LEFT
+  [ -n "$1" ] || return 1
+  DISKS=( $(lvm_disks "$1" | cut -d: -f1) )
+  if [ ${#DISKS[@]} == 0 ]; then
+    echo "The disks of the group could not be found." >&2
+    return 1
+  fi
+  vgremove -y -S "vg_uuid=$1" || return
+  if ! LEFT=$(vgs --noheadings -o vg_uuid -S "vg_uuid=$1") || [ -n "$LEFT" ]; then
+    echo "The group was not removed." >&2
+    return 1
+  fi
+  if ! pvremove -y "${DISKS[@]}"; then
+    echo "The group is deleted, but its disks could not be cleared." >&2
+    return 1
+  fi
+}
+
+
+# Let the user tick disks for a group and answer the questions about them.
+# Sets DISKS of the caller; fails when nothing is to be done.
+lvm_select_disks()
+{ # NAME [GROUP_UUID]
+  local RECORD DEV TYPE ARTICLE CHOICE ITEMS=() PLAIN='' ENCRYPTED=''
+  for RECORD in $(lvm_candidates "$2"); do
+    ITEMS+=( "${RECORD%:*}" "$(nice_size "${RECORD##*:}")" off )
+  done
+  if [ ${#ITEMS[@]} == 0 ]; then
+    msgbox "There are no unused partitions. Create one first (step P)."
+    return 1
+  fi
+  while true; do
+    CHOICE=$($DIALOG --title "Disks for volume group $1" --separate-output \
+      --checklist "" 0 0 0 "${ITEMS[@]}") || return 1
+    DISKS=( $CHOICE )
+    [ ${#DISKS[@]} == 0 ] || break
+    msgbox "Select at least one."
+  done
+
+  for DEV in "${DISKS[@]}" $([ -z "$2" ] || lvm_disks "$2" | cut -d: -f1); do
+    if lvm_is_encrypted "$DEV"; then
+      ENCRYPTED=1
+    else
+      PLAIN=1
+    fi
+  done
+  if [ -n "$PLAIN" ] && [ -n "$ENCRYPTED" ]; then
+    lvm_ask "Part of volume group $1 would not be encrypted. Continue?" || return 1
+  fi
+
+  for DEV in "${DISKS[@]}"; do
+    TYPE=$(storage_content "$DEV" 2>> "$LOG")
+    case $TYPE in
+      '') continue ;;
+      ext[234]|xfs) ARTICLE=an ;;
+      *) ARTICLE=a ;;
+    esac
+    lvm_ask "$DEV contains $ARTICLE $TYPE filesystem. Adding it to a volume group erases everything on it. Continue?" || return 1
+  done
+}
+
+
+lvm_new_group()
+{
+  local NAME=lunar N=0 PROBLEM DISKS=()
+  if [ -z "$(lvm_candidates)" ]; then
+    msgbox "There are no unused partitions. Create one first (step P)."
+    return
+  fi
+  while lvm_group_exists "$NAME"; do
+    NAME=lunar$(( ++N ))
+  done
+  while true; do
+    NAME=$(lvm_input "Name of the new volume group:" "$NAME") || return
+    PROBLEM=$(lvm_name_problem "$NAME")
+    if [ -z "$PROBLEM" ] && lvm_group_exists "$NAME"; then
+      PROBLEM="There is already a volume group called $NAME."
+    fi
+    [ -n "$PROBLEM" ] || break
+    msgbox "$PROBLEM"
+  done
+  lvm_select_disks "$NAME" &&
+    lvm_try "Creating volume group $NAME" lvm_create_group "$NAME" "${DISKS[@]}"
+}
+
+
+lvm_add_disk()
+{ # GROUP_UUID GROUP
+  local DISKS=()
+  lvm_select_disks "$2" "$1" &&
+    lvm_try "Adding a disk to volume group $2" lvm_extend_group "$1" "$2" "${DISKS[@]}"
+}
+
+
+lvm_new_volume()
+{ # GROUP_UUID GROUP FREE_BYTES
+  local MAX=$(( $3 / 1073741824 )) NAME PROBLEM SIZE OPTION
+  if (( MAX < 1 )); then
+    msgbox "There is less than 1 GB free in this group."
+    return
+  fi
+  while true; do
+    NAME=$(lvm_input "Name of the new volume:" "$NAME") || return
+    PROBLEM=$(lvm_name_problem "$NAME")
+    if [ -z "$PROBLEM" ] && lvm_volumes "$1" | cut -d: -f2 | grep -qxF -- "$NAME"; then
+      PROBLEM="$2 already has a volume called $NAME."
+    fi
+    [ -n "$PROBLEM" ] || break
+    msgbox "$PROBLEM"
+  done
+  while true; do
+    SIZE=$(lvm_input "Size in GB (1-$MAX):" "$MAX") || return
+    # not too many digits for bash to compare
+    if [[ $SIZE =~ ^[1-9][0-9]{0,11}$ ]] && (( SIZE <= MAX )); then
+      break
+    fi
+    msgbox "Enter a whole number from 1 to $MAX."
+  done
+  if (( SIZE == MAX )); then
+    OPTION=-l SIZE=100%FREE
+  else
+    OPTION=-L SIZE=${SIZE}g
+  fi
+  lvm_try "Creating volume $NAME" lvm_create_volume "$1" "$2" "$NAME" $OPTION "$SIZE"
+}
+
+
+lvm_delete_volume()
+{ # RECORD of lvm_volumes
+  local UUID NAME SIZE ACTIVE DEV PROBLEM USERS
+  IFS=: read -r UUID NAME SIZE ACTIVE DEV <<< "$1"
+  PROBLEM=$(lvm_volume_problem "$NAME" "$ACTIVE" "$DEV")
+  if [ -z "$PROBLEM" ]; then
+    if ! USERS=$(lvm_volume_users "$UUID" 2>> "$LOG"); then
+      PROBLEM="The volumes that use $NAME could not be determined, so it was not deleted. See $LOG."
+    elif [ -n "$USERS" ]; then
+      PROBLEM="Volume $NAME is used by other volumes: $USERS. Delete them first."
+    fi
+  fi
+  if [ -n "$PROBLEM" ]; then
+    msgbox "$PROBLEM"
+  elif lvm_ask "Delete volume $NAME ($(nice_size "$SIZE")) and everything on it?"; then
+    lvm_try "Deleting volume $NAME" lvm_remove_volume "$UUID"
+  fi
+}
+
+
+lvm_delete_group()
+{ # GROUP_UUID GROUP
+  local RECORD UUID NAME SIZE FREE MISSING EXPORTED ACTIVE DEV PROBLEM VOLUMES NAMES='' QUESTION
+  # again: it can have changed while the menu was open
+  IFS=: read -r UUID NAME SIZE FREE MISSING EXPORTED <<< "$(lvm_groups "$1")"
+  if [ -z "$UUID" ] || ! VOLUMES=$(lvm_volumes "$1"); then
+    PROBLEM="The volumes of volume group $2 could not be determined, so it was not deleted. See $LOG."
+  else
+    PROBLEM=$(lvm_group_problem "$2" "$MISSING" "$EXPORTED")
+  fi
+  if [ -n "$PROBLEM" ]; then
+    msgbox "$PROBLEM"
+    return
+  fi
+  for RECORD in $VOLUMES; do
+    IFS=: read -r UUID NAME SIZE ACTIVE DEV <<< "$RECORD"
+    PROBLEM=$(lvm_volume_problem "$NAME" "$ACTIVE" "$DEV")
+    if [ -n "$PROBLEM" ]; then
+      msgbox "$PROBLEM"
+      return
+    fi
+    NAMES+="${NAMES:+, }$NAME"
+  done
+  if [ -n "$NAMES" ]; then
+    QUESTION="Delete volume group $2 with its volumes $NAMES and everything on them?"
+  else
+    QUESTION="Delete volume group $2?"
+  fi
+  if lvm_ask "$QUESTION"; then
+    lvm_try "Deleting volume group $2" lvm_remove_group "$1"
+  fi
+}
+
+
+lvm_group_menu()
+{ # GROUP_UUID
+  local RECORD UUID NAME SIZE FREE MISSING EXPORTED PROBLEM VOLUMES ITEMS CHOICE
+  while true; do
+    RECORD=$(lvm_groups "$1")
+    # deleted
+    [ -n "$RECORD" ] || return
+    IFS=: read -r UUID NAME SIZE FREE MISSING EXPORTED <<< "$RECORD"
+    PROBLEM=$(lvm_group_problem "$NAME" "$MISSING" "$EXPORTED")
+    if [ -n "$PROBLEM" ]; then
+      msgbox "$PROBLEM"
+      return
+    fi
+    ITEMS=()
+    VOLUMES=$(lvm_volumes "$1")
+    for RECORD in $VOLUMES; do
+      ITEMS+=( "$(cut -d: -f2 <<< "$RECORD")"
+        "$(nice_size "$(cut -d: -f3 <<< "$RECORD")"), logical volume" )
+    done
+    for RECORD in $(lvm_disks "$1"); do
+      ITEMS+=( "${RECORD%:*}" "$(nice_size "${RECORD##*:}"), disk in this group" )
+    done
+    CHOICE=$($DIALOG --title "Volume group \"$NAME\" ($(nice_size "$SIZE"), $(nice_size "$FREE") free)" \
+      --cancel-label "Back" --menu "" 0 0 0 "${ITEMS[@]}" \
+      "New volume"   "Create a logical volume" \
+      "Add disk"     "Add a partition, RAID array or encrypted device" \
+      "Delete group" "Delete the group and its volumes") || return
+    # no volume name has a space or a slash
+    case $CHOICE in
+      "New volume")   lvm_new_volume "$1" "$NAME" "$FREE" ;;
+      "Add disk")     lvm_add_disk "$1" "$NAME" ;;
+      "Delete group") lvm_delete_group "$1" "$NAME" ;;
+      /*) msgbox "To take a disk out of a group, use the shell (vgreduce)." ;;
+      *)
+        for RECORD in $VOLUMES; do
+          if [ "$(cut -d: -f2 <<< "$RECORD")" == "$CHOICE" ]; then
+            lvm_delete_volume "$RECORD"
+          fi
+        done
+        ;;
+    esac
+  done
+}
+
+
+lvm_setup()
+{
+  local GROUPS_FOUND RECORD UUID NAME SIZE FREE MISSING EXPORTED TAG N UUIDS ITEMS CHOICE
+  while true; do
+    GROUPS_FOUND=$(lvm_groups)
+    UUIDS=()
+    ITEMS=()
+    for RECORD in $GROUPS_FOUND; do
+      IFS=: read -r UUID NAME SIZE FREE MISSING EXPORTED <<< "$RECORD"
+      TAG=$NAME
+      # tell groups with the same name apart by their first disk
+      if [ "$(cut -d: -f2 <<< "$GROUPS_FOUND" | grep -cxF -- "$NAME")" != "1" ]; then
+        TAG="$NAME ($(lvm_disks "$UUID" | head -n 1 | cut -d: -f1))"
+      fi
+      UUIDS+=( "$UUID" )
+      if [ "$MISSING" == "0" ]; then
+        ITEMS+=( "$TAG" "$(nice_size "$SIZE"), $(nice_size "$FREE") free" )
+      else
+        ITEMS+=( "$TAG" "incomplete, a disk is missing" )
+      fi
+    done
+    CHOICE=$($DIALOG --title "LVM volume groups" --cancel-label "Done" --menu "" 0 0 0 \
+      "${ITEMS[@]}" "New group" "Create a volume group") || return 0
+    if [ "$CHOICE" == "New group" ]; then
+      lvm_new_group
+      continue
+    fi
+    for (( N=0 ; N<${#UUIDS[@]} ; N++ )); do
+      if [ "${ITEMS[$(( N * 2 ))]}" == "$CHOICE" ]; then
+        lvm_group_menu "${UUIDS[$N]}"
+      fi
+    done
+  done
+}
