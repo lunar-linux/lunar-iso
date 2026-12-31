@@ -35,13 +35,16 @@ eq()
 # vg:   "UUID:NAME:SIZE:FREE:MISSING:" lines
 # pv:   "DEV UUID NAME" lines
 # open: "NAME TYPE" lines, the opened devices and active volumes on DISK
+# arrays: "ARRAY DISK..." lines, the RAID arrays with the disks below them; one
+#       on DISK keeps all its partitions busy
+# old_md: added to arrays by the first mkpart, as udev does with old data
 # busy: how many times wipefs still finds a partition in use
 # fail: this command line fails with 9 lines
 reset()
 { # [bios|uefi] [DISK_MB]
   local f
   rm -f "$DISK"?*
-  for f in calls vg pv open fail answers shown stdin log; do : > "$T/$f"; done
+  for f in calls vg pv open arrays old_md fail answers shown stdin slept log; do : > "$T/$f"; done
   echo 0 > "$T/busy"
   echo "MemTotal: 2000000 kB" > "$MEMINFO"
   EFI_FIRMWARE_DIR=$T
@@ -72,8 +75,15 @@ variables()
 parted()
 {
   called parted "${@/#$DISK/DISK}" || return
-  if [[ $3 == mkpart* ]]; then echo x >> "$T/made"; fi
-  if [[ $3 == mklabel* ]]; then : > "$T/made"; fi
+  if [[ $3 == mkpart* ]]; then
+    echo x >> "$T/made"
+    cat "$T/old_md" >> "$T/arrays"
+    : > "$T/old_md"
+  fi
+  if [[ $3 == mklabel* ]]; then
+    : > "$T/made"
+    rm -f "$DISK"?*
+  fi
 }
 partprobe()
 {
@@ -87,8 +97,10 @@ wipefs()
   called wipefs "$@" || return
   n=$(cat "$T/busy")
   if (( n > 0 )); then echo $(( n - 1 )) > "$T/busy"; return 1; fi
+  if grep -qE " $DISK( |\$)" "$T/arrays"; then echo "wipefs: ${!#}: busy" >&2; return 1; fi
   drop pv "^${!#} "
 }
+mdadm() { called mdadm "$@" && drop arrays "^$2 "; }
 drop() { grep -v "$2" "$T/$1" > "$T/new"; mv "$T/new" "$T/$1"; }
 cryptsetup()
 {
@@ -125,12 +137,20 @@ pvs()
 }
 lsblk()
 {
-  if [ "${!#}" == "$DISK" ]; then
+  local dev=${!#} f
+  if [[ $1 == -*s* ]]; then
+    # downwards
+    case $dev in
+      /dev/md*) echo "$dev raid1"; sed -n "s|^$dev ||p" "$T/arrays" | tr ' ' '\n' | sed 's/$/ disk/' ;;
+      *) printf '%s part\n%s disk\n' "$dev" "${dev%[0-9]}" ;;
+    esac
+  elif [ "$dev" == "$DISK" ]; then
     echo "$DISK disk"
-    printf '%s part\n' "$DISK"[0-9]
+    for f in "$DISK"[0-9]; do [ ! -e "$f" ] || echo "$f part"; done
+    grep -E " $DISK( |\$)" "$T/arrays" | sed 's/ .*/ raid1/'
     cat "$T/open"
   else
-    echo "${!#} lvm"
+    echo "$dev lvm"
   fi
 }
 blockdev() { called blockdev "$@" > /dev/null && echo $BYTES; }
@@ -186,10 +206,16 @@ start()
   answer $(questions "$@") yes
   express_mkpart "$DISK"
 }
+# the steps as a guided layout that worked leaves them
+after_success() { STEP=6 S_OK=\\Z2 L_OK= T_OK= DONE_PARTITIONING=1; }
+state() { echo "$STEP <$S_OK> <$L_OK> <$T_OK> ${DONE_PARTITIONING-unset}"; }
+LOCKED='3 <\Z1> <\Z1> <\Z1> unset'
 changes() { calls | grep -Ev '^(blockdev|block_devices) '; }
 
 # ------------------------------------------------------ records and commands
-# The parted calls of the version before the layouts, with 1024 MB of swap
+# The parted calls of the version before the layouts, with 1024 MB of swap. The
+# only difference allowed: under UEFI /boot started at 0, which is sector 34 and
+# not aligned.
 OLD_bios='parted DISK --script mklabel gpt
 parted DISK --script mkpart primary fat32 0 1MB
 parted DISK --script set 1 bios_grub on
@@ -198,7 +224,7 @@ parted DISK --script set 2 boot on
 parted DISK --script mkpart primary ext4 512M -1024M
 parted DISK --script mkpart primary linux-swap -1024M 100%'
 OLD_uefi='parted DISK --script mklabel gpt
-parted DISK --script mkpart primary fat32 0 512M
+parted DISK --script mkpart primary fat32 1MB 512M
 parted DISK --script set 1 boot on
 parted DISK --script mkpart primary ext4 512M -1024M
 parted DISK --script mkpart primary linux-swap -1024M 100%'
@@ -280,11 +306,12 @@ $S:swap:swap:defaults,discard:2::-f:yes"
     for LINE in $(sort -u "$T/calls" | grep -vE '^(blockdev|block_devices)'); do
       reset $FW
       echo "$LINE" > "$T/fail"
+      after_success
       WHY="$W: $LINE fails"
       start $LAYOUT
       eq "$WHY: status" 1 $?
       eq "$WHY: PARTITIONS" 0 ${#PARTITIONS[@]}
-      eq "$WHY: STEP" 3 $STEP
+      eq "$WHY: state" "$LOCKED" "$(state)"
       eq "$WHY: nothing stays open" "" "$(cat "$T/open")"
       eq "$WHY: one message" 1 "$(grep -c '^msgbox' "$T/shown")"
       eq "$WHY: message" "$(seq 2 9 | sed "s/^/${LINE%% *} error /")" \
@@ -299,6 +326,9 @@ $S:swap:swap:defaults,discard:2::-f:yes"
     done
   done
 done
+
+eq "the locked state is the one at the start" "$(printf '%s_OK="\\\\Z1"\n' L S T)" \
+  "$(grep -oE '\b[LST]_OK="\\\\Z1"' "$HERE/../../lunar-install/lib/installer.lunar")"
 
 # ------------------------------------------------------------------ cancel
 canceled()
@@ -407,8 +437,9 @@ for LAYOUT in standard encrypted-lvm; do
 done
 
 # -------------------------------------------------------------- group name
-while IFS='|' read -r what want vg pv; do
+while IFS='|' read -r what want vg pv md; do
   reset
+  echo "${md/DISK/$DISK}" > "$T/arrays"
   : > "${DISK}3"
   tr ' ' '\n' <<< "$vg" > "$T/vg"
   tr ',' '\n' <<< "$pv" | sed "s|DISK|$DISK|" > "$T/pv"
@@ -423,6 +454,9 @@ also on another disk|lunar1|u1:lunar:0:0:0:|DISK3 u1 lunar,/dev/sdb1 u1 lunar
 a disk is missing|lunar1|u1:lunar:0:0:1:|DISK3 u1 lunar
 two with the name|lunar1|u1:lunar:0:0:0: u2:lunar:0:0:0:|DISK3 u1 lunar,/dev/sdb1 u2 lunar
 disks unknown|lunar1|u1:lunar:0:0:0:|
+on an array on this disk|lunar|u1:lunar:0:0:0:|/dev/md100 u1 lunar|/dev/md100 DISK
+on an array with another disk|lunar1|u1:lunar:0:0:0:|/dev/md100 u1 lunar|/dev/md100 DISK /dev/sdb
+on an array on another disk|lunar1|u1:lunar:0:0:0:|/dev/md100 u1 lunar|/dev/md100 /dev/sdb
 ROWS
 
 # ------------------------------------------------------------------ waiting
@@ -436,7 +470,72 @@ eq "a node that doesn't appear: gives up" 100 "$(wc -l < "$T/slept" | tr -d ' ')
 reset
 echo 2 > "$T/busy"
 start lvm; eq "partition in use for a moment" 0 $?
+eq "partition in use for a moment: waits" 2 "$(grep -c . "$T/slept")"
 eq "partition in use for a moment: retries" 3 "$(grep -c "^wipefs -a ${DISK}1$" "$T/calls")"
+
+reset
+echo 99 > "$T/busy"
+start lvm; eq "partition that stays in use" 1 $?
+eq "partition that stays in use: attempts" 3 "$(grep -c "^wipefs -a ${DISK}1$" "$T/calls")"
+eq "partition that stays in use: waits" 2 "$(grep -c . "$T/slept")"
+
+# ---------------------------------------------------- the old partitions
+reset
+touch "${DISK}1" "${DISK}5"
+start lvm; eq "old partitions" 0 $?
+eq "old partitions: cleared before the new table" "wipefs -a DIR/sda5
+wipefs -a DIR/sda1
+parted DISK --script mklabel gpt" "$(changes | head -n 3)"
+
+reset
+touch "${DISK}1" "${DISK}5"
+echo "wipefs -a ${DISK}5" > "$T/fail"
+after_success
+start lvm; eq "old partition in use" 1 $?
+eq "old partition in use: the table is untouched" "" "$(grep ^parted "$T/calls")"
+eq "old partition in use: state" "$LOCKED" "$(state)"
+
+# ------------------------------------------------------------ RAID arrays
+NAMED="$DISK is used by RAID array md100. Stop it in a shell first (mdadm --stop /dev/md100)."
+for LAYOUT in standard encrypted lvm encrypted-lvm; do
+  reset
+  echo "/dev/md100 $DISK" > "$T/old_md"
+  start $LAYOUT; eq "$LAYOUT, old array comes back" 0 $?
+  eq "$LAYOUT, old array comes back: stopped" 1 "$(grep -cx 'mdadm --stop /dev/md100' "$T/calls")"
+
+  # there before the run, on this disk only or not
+  for OTHER in '' ' /dev/sdb'; do
+    reset
+    touch "${DISK}1"
+    echo "/dev/md100 $DISK$OTHER" > "$T/arrays"
+    echo "/dev/mapper/crypt7 crypt" > "$T/open"
+    after_success
+    start $LAYOUT; eq "$LAYOUT, array of the user$OTHER" 1 $?
+    eq "$LAYOUT, array of the user$OTHER: nothing touched" "" "$(changes)"
+    eq "$LAYOUT, array of the user$OTHER: what is on it stays open" 1 "$(grep -c crypt7 "$T/open")"
+    eq "$LAYOUT, array of the user$OTHER: named" "$NAMED" "$(grep -xF "$NAMED" "$T/shown")"
+    eq "$LAYOUT, array of the user$OTHER: state" "$LOCKED" "$(state)"
+  done
+
+  reset
+  echo "/dev/md100 $DISK /dev/sdb" > "$T/old_md"
+  start $LAYOUT; eq "$LAYOUT, old array with another disk" 1 $?
+  eq "$LAYOUT, old array with another disk: not stopped" "" "$(grep ^mdadm "$T/calls")"
+  eq "$LAYOUT, old array with another disk: named" "$NAMED" "$(grep -xF "$NAMED" "$T/shown")"
+done
+
+# another command fails while the old array is there: it is gone afterwards
+reset
+echo "/dev/md100 $DISK" > "$T/old_md"
+echo "partprobe $DISK" > "$T/fail"
+start lvm; eq "failure with an old array" 1 $?
+eq "failure with an old array: stopped" "" "$(cat "$T/arrays")"
+
+# an array on other disks is nobody's business
+reset
+echo "/dev/md100 /dev/sdb" > "$T/arrays"
+start lvm; eq "array on another disk" 0 $?
+eq "array on another disk: not stopped" "" "$(grep ^mdadm "$T/calls")"
 
 [ $FAILED == 0 ] && echo PASS
 exit $FAILED
