@@ -134,6 +134,7 @@ lvremove()
   called lvremove "$@" || return
   id=$(selected lv_uuid "$@") || return 5
   [ -e "$T/keep" ] || drop lv " $id:"
+  if [ -e "$T/then-broken" ]; then echo lvs > "$T/broken"; fi
 }
 wipefs()
 {
@@ -555,8 +556,13 @@ The full output is in $LOG." "$(sed -n '/^msgbox/,/^The full/p' "$T/shown")"
 done
 lunar
 : > "$T/then-broken"
-lvm_remove_group u1 < /dev/null 2> /dev/null; eq "unknown whether the group is gone" 1 $?
+lvm_remove_group u1 < /dev/null 2> "$T/err"; eq "unknown whether the group is gone" 1 $?
+eq "unknown whether the group is gone: message" "It could not be checked whether the group was removed." "$(tail -n 1 "$T/err")"
 eq "unknown whether the group is gone: no pvremove" "vgremove -y -S vg_uuid=u1" "$(calls)"
+lunar
+: > "$T/then-broken"
+lvm_remove_volume l2 < /dev/null 2> "$T/err"; eq "unknown whether the volume is gone" 1 $?
+eq "unknown whether the volume is gone: message" "It could not be checked whether the volume was removed." "$(tail -n 1 "$T/err")"
 
 lunar
 echo pvremove > "$T/fail"
