@@ -742,12 +742,14 @@ PREPEOF
 fi
 
 # ---------------------------------------------------------------- driver
-# LAYOUT, SCENARIO, PASSPHRASE and MONITOR are for -L and -M, the first three
-# empty without them. PASSPHRASE is set when the installed system asks for
-# it at boot: once, a second question must fail
+# LAYOUT, SCENARIO, PASSPHRASE, MONITOR and INSTALLED are for -L and -M, the
+# first three empty without them. PASSPHRASE is set when the installed system
+# asks for it at boot: once, a second question must fail. INSTALLED succeeds
+# when the guest agent of the installed system answers, not that of the live ISO
+INSTALLED="$GUEST --timeout 30 -- grep -Eqv 'rd[.]live|root=live:' /proc/cmdline 2> /dev/null | $JSON_ALL"
 drive() {
   PASSWORD=$PASSWORD LOADER=$LOADER UEFI=$UEFI TRANSFER_MIN=$TRANSFER_MIN RAID=$RAID RAID_LEVEL=$LEVEL ROOTFS=$ROOTFS RAID_PREP=$RAID_PREP BREAKBOOT=$BREAKBOOT RAID_FIX=$RAID_FIX \
-    LAYOUT=$LAYOUT SCENARIO=$SCENARIO PASSPHRASE=$PASSPHRASE MONITOR=$MONITOR \
+    LAYOUT=$LAYOUT SCENARIO=$SCENARIO PASSPHRASE=$PASSPHRASE MONITOR=$MONITOR INSTALLED=$INSTALLED \
     python3 -u "$DRIVER" drive "$SERIAL" "$LOG" "$1"
 }
 
@@ -771,7 +773,8 @@ if [ "$LOADER" = "grub2" ]; then
   msg "root login on the serial console: ok"
 fi
 # The question for the passphrase: with grub2 on the serial console, where the
-# login phase answers it. systemd-boot leaves the console on the VGA screen
+# login phase answers it. systemd-boot leaves the console on the VGA screen.
+# Returns when the system is up, so that a second question is noticed
 unlock() {
   PHASE="the passphrase at boot"
   drive unlock || die "the passphrase could not be entered at boot (see $LOG)"

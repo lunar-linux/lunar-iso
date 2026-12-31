@@ -5,7 +5,7 @@
 #   drive SOCKET LOG PHASE   drive lunar-install over the serial console:
 #                            waits for text on the screen (terminal escape
 #                            codes stripped) and sends keys. PHASE is
-#                            install, login or capture
+#                            install, login, unlock or capture
 #   qga SOCKET ping          qemu host: is the guest agent answering?
 #   qga SOCKET [--timeout N] -- CMD [ARG...]
 #                            qemu host: run CMD through the guest agent and
@@ -17,9 +17,13 @@
 #
 # The settings of an install come from the environment: PASSWORD, LOADER,
 # UEFI, TRANSFER_MIN, RAID, RAID_LEVEL, ROOTFS, RAID_PREP, BREAKBOOT,
-# RAID_FIX.
+# RAID_FIX, LAYOUT, SCENARIO. PASSPHRASE is set when the installed system asks
+# for it at boot; login answers on the serial console, and so does unlock with
+# LOADER=grub2. With systemd-boot unlock types it on the VGA console: MONITOR
+# is shell code that runs $1 in the VM's monitor. INSTALLED is a command that
+# succeeds when the guest agent of the installed system answers.
 
-import base64, json, os, re, select, socket, struct, sys, time, zlib
+import base64, codecs, json, os, re, select, shutil, socket, struct, subprocess, sys, tempfile, time, zlib
 
 env = os.environ
 START = time.time()         # for the timestamps in the output
@@ -27,6 +31,235 @@ START = time.time()         # for the timestamps in the output
 # the middle of a word (dialog colours the hotkey letter of a button).
 MOVE = re.compile(rb'\x1b\[[0-9;?]*[ABCDEFGHJKdf]')
 ESC = re.compile(rb'\x1b(\[[0-9;?]*[ -/]*[@-~]|[()][0-9A-Za-z]|[=>78DEHM]|\][^\x07]*\x07)')
+
+class Screen:
+    """What the terminal shows. The stream of text is not enough for lists:
+    which entry is selected is an attribute, and dialog redraws only what
+    changes."""
+    TOKEN = re.compile(rb'\x1b\[([0-9;?]*)[ -/]*([@-~])|\x1b[()][0-9A-Za-z]|\x1b([=>78DEHMc])'
+                       rb'|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|([\x00-\x1f\x7f])|([^\x00-\x1f\x7f]+)')
+    BLANK = (' ', False, False)         # character, highlighted, line drawing
+
+    def __init__(self, rows=24, cols=80):
+        self.rows, self.cols = rows, cols
+        self.cells = [[self.BLANK] * cols for _ in range(rows)]
+        self.y = self.x = 0
+        self.saved = (0, 0)
+        self.top, self.bottom = 0, rows - 1
+        self.hi = self.acs = self.insert = False
+        self.clears = 0                 # every dialog clears the screen first
+        self.pending = b''
+        self.utf8 = codecs.getincrementaldecoder('utf-8')('replace')
+
+    def feed(self, data):
+        data = self.pending + data
+        i = 0
+        while i < len(data):
+            m = self.TOKEN.match(data, i)
+            if not m:                   # an incomplete escape sequence, or none
+                if len(data) - i < 64:
+                    break
+                i += 1
+                continue
+            i = m.end()
+            if m.group(5):
+                for c in self.utf8.decode(m.group(5)):
+                    self.put(c)
+            elif m.group(4):
+                self.control(m.group(4))
+            elif m.group(3):
+                self.escape(m.group(3))
+            elif m.group(2):
+                self.csi(m.group(1).decode(), m.group(2).decode())
+            elif m.group(0)[:2] == b'\x1b(':
+                self.acs = m.group(0)[2:] == b'0'
+        self.pending = data[i:]
+
+    def put(self, c):
+        if self.x >= self.cols:
+            self.x = 0
+            self.down()
+        row = self.cells[self.y]
+        if self.insert:
+            row.insert(self.x, self.BLANK)
+            row.pop()
+        line = (self.acs and '`' <= c <= '~') or '\u2500' <= c <= '\u257f'
+        if line:
+            c = '|' if c in 'x\u2502' else '-'
+        row[self.x] = (c, self.hi, line)
+        self.x += 1
+
+    def down(self):
+        if self.y == self.bottom:
+            self.scroll(self.top, 1)
+        elif self.y < self.rows - 1:
+            self.y += 1
+
+    def scroll(self, top, n):
+        """n lines up from row top to the end of the region; down when n < 0"""
+        if not top <= self.bottom:
+            return
+        size = self.bottom + 1 - top
+        n = max(-size, min(n, size))
+        new = [[self.BLANK] * self.cols for _ in range(abs(n))]
+        area = self.cells[top:self.bottom + 1]
+        self.cells[top:self.bottom + 1] = area[n:] + new if n > 0 else new + area[:size + n]
+
+    def control(self, c):
+        if c == b'\r':
+            self.x = 0
+        elif c in b'\n\x0b\x0c':
+            self.down()
+        elif c == b'\b':
+            self.x = max(min(self.x, self.cols - 1) - 1, 0)
+        elif c == b'\t':
+            self.x = min(self.x // 8 * 8 + 8, self.cols - 1)
+        elif c in b'\x0e\x0f':
+            self.acs = c == b'\x0e'
+
+    def escape(self, c):
+        if c == b'7':
+            self.saved = (self.y, self.x)
+        elif c == b'8':
+            self.y, self.x = self.saved
+        elif c in b'DE':
+            self.down()
+            if c == b'E':
+                self.x = 0
+        elif c == b'M':
+            if self.y == self.top:
+                self.scroll(self.top, -1)
+            else:
+                self.y = max(self.y - 1, 0)
+        elif c == b'c':
+            clears = self.clears
+            self.__init__(self.rows, self.cols)
+            self.clears = clears + 1
+
+    def csi(self, args, c):
+        if args.startswith('?'):
+            return
+        nums = [int(a) if a else 0 for a in args.split(';')]
+        n = max(nums[0], 1)
+        row, x = self.cells[self.y], min(self.x, self.cols - 1)
+        if c in 'Hf':
+            self.y = min(n, self.rows) - 1
+            self.x = min(max((nums + [1])[1], 1), self.cols) - 1
+        elif c == 'A':
+            self.y = max(self.y - n, 0)
+        elif c in 'Be':
+            self.y = min(self.y + n, self.rows - 1)
+        elif c in 'Ca':
+            self.x = min(x + n, self.cols - 1)
+        elif c == 'D':
+            self.x = max(x - n, 0)
+        elif c in 'G`':
+            self.x = min(n, self.cols) - 1
+        elif c == 'd':
+            self.y = min(n, self.rows) - 1
+        elif c == 'J':
+            if nums[0] == 0:
+                row[x:] = [self.BLANK] * (self.cols - x)
+            elif nums[0] == 1:
+                row[:x + 1] = [self.BLANK] * (x + 1)
+            for y in range(self.rows):
+                if nums[0] >= 2 or (nums[0] == 0 and y > self.y) or (nums[0] == 1 and y < self.y):
+                    self.cells[y] = [self.BLANK] * self.cols
+            if nums[0] >= 2 or (nums[0] == 0 and self.y == x == 0):
+                self.clears += 1
+        elif c == 'K':
+            start, end = {0: (x, self.cols), 1: (0, x + 1)}.get(nums[0], (0, self.cols))
+            row[start:end] = [self.BLANK] * (end - start)
+        elif c == 'X':
+            end = min(x + n, self.cols)
+            row[x:end] = [self.BLANK] * (end - x)
+        elif c == '@':
+            row[x:] = ([self.BLANK] * n + row[x:])[:self.cols - x]
+        elif c == 'P':
+            row[x:] = (row[x + n:] + [self.BLANK] * n)[-(self.cols - x):]
+        elif c == 'L':
+            self.scroll(self.y, -n)
+        elif c == 'M':
+            self.scroll(self.y, n)
+        elif c in 'ST':
+            self.scroll(self.top, n if c == 'S' else -n)
+        elif c == 'b' and self.x > 0:
+            cell = row[self.x - 1]
+            for _ in range(min(n, self.cols - self.x)):
+                row[self.x] = cell
+                self.x += 1
+        elif c == 'r':
+            self.top = n - 1
+            self.bottom = min((nums + [0])[1] or self.rows, self.rows) - 1
+            self.y = self.x = 0
+        elif c in 'hl' and nums[0] == 4:
+            self.insert = c == 'h'
+        elif c == 'm':
+            for a in nums:
+                if a in (7, 44):        # reverse; a blue background with colours
+                    self.hi = True
+                elif a in (0, 27, 49) or 40 <= a <= 47:
+                    self.hi = False
+
+    def dialog(self):
+        """The text in the dialog box, without its lines. Other programs'
+        output has no lines around it and is left out."""
+        text = []
+        for row in self.cells:
+            if any(cell[2] for cell in row):
+                text.append(''.join(' ' if cell[2] else cell[0] for cell in row))
+        return ' '.join(' '.join(text).split())
+
+    def entries(self):
+        """The visible entries of the list in the box: (text, selected). The
+        text of the selected one is highlighted unlike the box: without
+        colours the box is in reverse video, and that entry is not"""
+        found = []
+        for row in self.cells:
+            lines = [x for x, cell in enumerate(row) if cell[2] and cell[0] == '|']
+            # the borders of the box and those of the list in it
+            if len(lines) >= 4:
+                item = row[lines[1] + 1:lines[-2]]
+                text = ''.join(cell[0] for cell in item).strip()
+                if text and not any(cell[2] for cell in item):
+                    last = [cell for cell in item if cell[0] != ' '][-1]
+                    found.append((text, last[1] != row[lines[1]][1]))
+        return found
+
+    def button(self):
+        """The label of the selected button: dialog leaves the cursor on it,
+        the only sign on a terminal without colours"""
+        text = ''.join(cell[0] for cell in self.cells[self.y])
+        for m in re.finditer(r'<\s*([^<>]+?)\s*>', text):
+            if m.start() <= self.x < m.end():
+                return m.group(1)
+        return ''
+
+
+# Boxes that must not appear, whatever is waited for. A case that expects one
+# takes it out of Term.unwanted
+UNWANTED = [
+    'The boot configuration of the new system is incomplete',
+    'failed:',                          # luks_failed, lvm_try
+    'Installation will continue',       # swap could not be made or used
+    'Swap is not encrypted',
+    'would not be encrypted',           # a volume group with a plain disk
+    "the boot loader can't read",       # /boot or / encrypted
+    'where the boot loader may not find',
+    "can't start a system with",
+    'erases everything on it',          # content where none is expected
+    'will be closed first',
+    "can't be erased",
+    'This disk is too small',
+    'There is nothing to encrypt',
+    'There are no unused partitions',
+    'is not a valid device node',
+    'is already in use!',
+    'Passphrases did not match',
+    'Wrong passphrase',
+    'Use at least 8 characters',
+    'At boot you will type it with',
+]
 
 class Term:
     def __init__(self, sock_path, log_path):
@@ -44,25 +277,110 @@ class Term:
         self.raw = b''
         self.text = ''
         self.pos = 0
+        self.screen = Screen()
+        self.drawn = 0                  # Screen.clears at the last dialog seen
+        self.unwanted = []              # set during the installation
 
     def _read(self, wait):
         r, _, _ = select.select([self.s], [], [], wait)
         if not r:
-            return
+            return False
         data = self.s.recv(65536)
         if not data:
             sys.exit("driver: serial connection closed")
         self.log.write(data)
         self.log.flush()
+        self.screen.feed(data)
         self.raw += data
         # keep a trailing, possibly incomplete escape sequence for later
         cut = self.raw.rfind(b'\x1b')
-        if cut < 0 or len(self.raw) - cut > 32:
+        if cut < 0 or len(self.raw) - cut > 32 or ESC.match(self.raw, cut):
             cut = len(self.raw)
         chunk, self.raw = self.raw[:cut], self.raw[cut:]
         chunk = ESC.sub(b'', MOVE.sub(b' ', chunk)).replace(b'\x0e', b'').replace(b'\x0f', b'')
         chunk = re.sub(rb'[\x00-\x08\x0b-\x1f\x7f]', b' ', chunk)
         self.text += re.sub(r'\s+', ' ', chunk.decode('latin-1'))
+        return True
+
+    def check_unwanted(self):
+        shown = self.screen.dialog()
+        for u in self.unwanted:
+            if u in shown:
+                time.sleep(0.7)         # the rest of the box
+                self._read(0)
+                sys.exit("driver: the installer shows '%s': %s" % (u, self.screen.dialog()[:900]))
+
+    def see(self, want, timeout=60, fail=()):
+        """Wait for a new dialog with one of the strings in want, also when
+        they are broken over lines; die on a string in fail"""
+        want = [want] if isinstance(want, str) else list(want)
+        deadline = time.time() + timeout
+        while True:
+            self.check_unwanted()
+            shown = self.screen.dialog() if self.screen.clears > self.drawn else ''
+            for f in fail:
+                if f in shown:
+                    sys.exit("driver: found '%s' on the screen: %s" % (f, shown[:900]))
+            hits = [w for w in want if w in shown]
+            if hits:
+                print("driver: %4ds saw '%s'" % (time.time() - START, hits[0]), flush=True)
+                time.sleep(0.7)         # let dialog finish drawing
+                self._read(0)
+                self.drawn = self.screen.clears
+                self.pos = len(self.text)
+                return hits[0]
+            left = deadline - time.time()
+            if left <= 0:
+                sys.exit("driver: timed out after %ds waiting for %s; the screen shows: %s"
+                         % (timeout, want, self.screen.dialog()[:900] or self.text[-200:].strip()))
+            self._read(min(left, 1))
+
+    def key(self, keys, state):
+        """Send keys; wait until state() changes, at most 2 seconds"""
+        before = state()
+        self.s.sendall(keys.encode())
+        deadline = time.time() + 2
+        while state() == before and time.time() < deadline:
+            self._read(0.1)
+        # the rest of the change: the old entry is drawn before the new one
+        while self._read(0.2):
+            pass
+        return state() != before
+
+    def choose(self, tag, press='\r'):
+        """Select the entry of the list that starts with tag, wherever it is,
+        and press a key on it"""
+        def entry(text):
+            text = re.sub(r'^\[.\] ', '', text)      # of a checklist
+            return text == tag or text.startswith(tag + ' ')
+        state = self.screen.entries
+        move, turned, seen = DOWN, False, []
+        for _ in range(200):
+            rows = state()
+            seen += [text for text, _ in rows if text not in seen]
+            now = [n for n, (_, selected) in enumerate(rows) if selected]
+            there = [n for n, (text, _) in enumerate(rows) if entry(text)]
+            if not now:
+                break
+            if now[0] in there:
+                self.send(press)
+                return
+            if there:
+                move = DOWN if there[0] > now[0] else UP
+            if not self.key(move, state):       # the end of the list
+                if turned:
+                    break
+                move, turned = (UP if move == DOWN else DOWN), True
+        sys.exit("driver: can't select '%s' in the list: %s" % (tag, seen or self.screen.dialog()[:900]))
+
+    def press(self, label):
+        """Press the button with this label"""
+        for _ in range(5):
+            if self.screen.button() == label:
+                self.send(ENTER)
+                return
+            self.key(TAB, self.screen.button)
+        sys.exit("driver: no button '%s': %s" % (label, self.screen.dialog()[:900]))
 
     def expect(self, want, timeout, fail=()):
         """Wait for one of the strings in want; die on a string in fail."""
@@ -72,6 +390,7 @@ class Term:
         report = start + 60
         while True:
             seen = self.text[self.pos:]
+            self.check_unwanted()
             for f in fail:
                 if f in seen:
                     sys.exit("driver: found '%s' on the console" % f)
@@ -82,6 +401,7 @@ class Term:
                 print("driver: %4ds saw '%s'" % (time.time() - START, w), flush=True)
                 time.sleep(0.7)     # let dialog finish drawing
                 self._read(0)
+                self.drawn = self.screen.clears
                 return w
             now = time.time()
             if now >= report:
@@ -102,6 +422,7 @@ class Term:
 
 ENTER = '\r'
 DOWN = '\x1bOB'        # vt102 (agetty's TERM on the serial console)
+UP = '\x1bOA'
 TAB = '\t'
 t = None                # the console, set by drive()
 password = env.get('PASSWORD', '')
@@ -110,6 +431,13 @@ fails = ('Problem creating', 'Problem mounting', 'Grub2 installation failed',
 
 rootfs = env.get('ROOTFS') or 'ext4'
 uefi = bool(env.get('UEFI'))
+layout = env.get('LAYOUT') or 'standard'
+scenario = env.get('SCENARIO', '')
+passphrase = env.get('PASSPHRASE', '')
+parts = {}              # what prep() made: root, home and boot of a scenario
+
+def part(disk, n):
+    return disk + ('p' if disk[-1].isdigit() else '') + str(n)
 
 def raid(ndisks):
     # a BIOS boot partition for grub2 (or an EFI system partition) and a
@@ -118,14 +446,13 @@ def raid(ndisks):
     disks = prep()
     if len(disks) != ndisks:
         sys.exit("driver: expected %d disks from the partitioning, got %s" % (ndisks, disks))
-    members = [d + '2' for d in disks]
+    members = [part(d, 2) for d in disks]
     t.send('W'); t.send(ENTER)          # W: software RAID
     t.expect('Create a new RAID array', 60)
     t.send(ENTER)                       # Create (the only entry)
     t.expect('Select a raid level', 60)
-    # linear, 0, 1, 5, 6
     level = env['RAID_LEVEL']
-    t.send(DOWN * {'1': 2, '5': 3}[level]); t.send(ENTER)
+    t.choose(level)
     t.expect('level %s raid array' % level, 60)
     t.send(ENTER)                       # md0, the first entry
     for dev in members:
@@ -145,17 +472,23 @@ def raid(ndisks):
     t.expect('Choose metadata version', 60)
     t.send(ENTER)                       # the default, 1.2
     # mdadm asks nothing on the terminal any more (#102)
-    t.expect('Initialization of md0 succeeded', 120,
+    t.expect('Initialization of', 120,
              ('[y/N]', 'Initialization and starting of the RAID array failed'))
+    md = re.search(r'Initialization of (md\d+) succeeded', t.screen.dialog())
+    if not md:
+        sys.exit("driver: the array was not started: " + t.screen.dialog()[:900])
     t.send(ENTER)                       # the success message
     t.expect('Create a new RAID array', 60)
     t.send(TAB); t.send(ENTER)          # Exit
     t.expect('Step 3 of 8', 60)
+    if scenario == 'raid':
+        raid_lvm('/dev/' + md.group(1))
+        return
     start_partitions()
-    assign('md0', rootfs, '/')
+    assign(md.group(1), rootfs, '/')
     if uefi:
         # the first disk's EFI system partition: -x keeps that disk
-        assign(disks[0][len('/dev/'):] + '1', 'vfat', '/boot')
+        assign(part(disks[0], 1)[len('/dev/'):], 'vfat', '/boot')
     done_partitions()
 
 def single():
@@ -168,14 +501,147 @@ def single():
     assign('sda2', rootfs, '/')
     done_partitions()
 
+def guided():
+    """The guided layout of step P on the first disk"""
+    t.send(ENTER)                       # P: partition discs
+    t.expect('Disk Selection Menu', 60)
+    t.send(ENTER)                       # the first disk
+    t.expect('Partitioning Menu', 60)
+    t.choose('express_mkpart')
+    t.see('Disk layout for')
+    t.choose(layout)
+    if layout.startswith('encrypted'):
+        new_passphrase()
+    if layout.endswith('lvm'):
+        t.see('Size of the root volume')
+        t.send(ENTER)                   # the size it proposes
+    t.see('will be erased', fail=('Size of the root volume', 'Passphrase'))
+    if ('encrypted' in t.screen.dialog()) != layout.startswith('encrypted'):
+        sys.exit("driver: wrong summary for the layout %s: %s" % (layout, t.screen.dialog()[:900]))
+    t.send(ENTER)                       # yes, the default
+
+def new_passphrase():
+    t.see('Passphrase for the encryption')
+    t.send(passphrase + ENTER)
+    t.see('Enter the passphrase again')
+    t.send(passphrase + ENTER)
+
+def encrypt_step():
+    t.send('Y'); t.send(ENTER)
+    t.see('Please select a partition, RAID array or volume')
+
+def opened(dev, text, name):
+    """The message after encrypting or unlocking dev, back to the menu"""
+    t.see(text, 120, ('Passphrase for',))
+    if '%s /dev/mapper/%s.' % (text, name) not in t.screen.dialog():
+        sys.exit("driver: %s should be open as %s: %s" % (dev, name, t.screen.dialog()[:900]))
+    t.send(ENTER)
+    t.see('Please select a partition, RAID array or volume')
+
+def encrypt(dev, name):
+    encrypt_step()
+    t.choose(dev)
+    t.see('Encrypting erases everything on %s.' % dev)
+    t.press('Yes')                      # the default is no
+    new_passphrase()
+    opened(dev, 'is encrypted and open as', name)
+    t.press('Done')
+    t.see('of 8')
+
+def home():
+    # / plain, /home on LUKS. The installer read the disk before it was
+    # partitioned; fdisk makes it read the disk again
+    prep()
+    disk = re.sub(r'(?<=\d)p\d+$|(?<=[a-z])\d+$', '', parts['root'])
+    t.send('P'); t.send(ENTER)
+    t.see('Disk Selection Menu')
+    t.choose(disk)
+    t.see('Partitioning Menu')
+    t.choose('fdisk')
+    t.see('Are you certain')
+    t.send(ENTER)
+    t.expect('Command (m for help)', 60)
+    t.send('q' + ENTER)
+    t.see('Step 4 of 8')
+    encrypt(parts['home'], 'crypt0')
+    start_partitions()
+    pick(parts['root'], 'ext4', '/')
+    pick('/dev/mapper/crypt0', 'ext4', '/home')
+    pick_boot()
+    done_partitions()
+
+def raid_lvm(md):
+    # LUKS on the array, the group lunar on that, / on its volume root
+    encrypt(md, 'crypt0')
+    t.send('G'); t.send(ENTER)
+    t.see('LVM volume groups')
+    t.choose('New group')
+    t.see('Name of the new volume group')
+    if not any(text == 'lunar' for text in input_fields()):
+        sys.exit("driver: the name lunar is not proposed: " + t.screen.dialog()[:900])
+    t.send(ENTER)
+    t.see('Disks for volume group lunar')
+    t.choose('/dev/mapper/crypt0', ' ')
+    while t._read(0.5):
+        pass
+    ticked = [text for text, _ in t.screen.entries() if re.match(r'\[\S\] ', text)]
+    if len(ticked) != 1 or '/dev/mapper/crypt0' not in ticked[0]:
+        sys.exit("driver: crypt0 alone should be ticked: %s" % t.screen.entries())
+    t.send(ENTER)
+    t.see('LVM volume groups')
+    t.choose('lunar')
+    t.see('Volume group "lunar"')
+    t.choose('New volume')
+    t.see('Name of the new volume')
+    t.send('root' + ENTER)
+    t.see('Size in GB (1-')
+    t.send(ENTER)                       # all of it
+    t.see('Volume group "lunar"')
+    t.press('Back')
+    t.see('LVM volume groups')
+    t.press('Done')
+    t.see('of 8')
+    start_partitions()
+    pick('/dev/lunar/root', 'ext4', '/')
+    pick_boot()
+    done_partitions()
+
+def input_fields():
+    return [text for text, _ in t.screen.entries()]
+
+def keep():
+    # / is unlocked first, so it is crypt0, and formatted. /home has the same
+    # passphrase, must open without asking for it, and is kept
+    prep()
+    encrypt_step()
+    t.choose(parts['root'])
+    t.see('This device is encrypted and locked')
+    t.choose('Unlock')
+    t.see('Passphrase for %s:' % parts['root'])
+    t.send(passphrase + ENTER)
+    opened(parts['root'], 'is open as', 'crypt0')
+    t.choose(parts['home'])
+    t.see('This device is encrypted and locked')
+    t.choose('Unlock')
+    opened(parts['home'], 'is open as', 'crypt1')
+    t.press('Done')
+    t.see('of 8')
+    start_partitions()
+    pick('/dev/mapper/crypt0', 'ext4', '/')
+    pick('/dev/mapper/crypt1', 'ext4', '/home', False)
+    pick_boot()
+    done_partitions()
+
 def prep():
-    import subprocess
     # Partition the disks in the live system through the guest agent, as a
     # user would with cfdisk
     r = subprocess.run(['bash', '-c', env['RAID_PREP']], capture_output=True, text=True)
     print("driver: partitioned the disks: " + (r.stdout.strip() or r.stderr.strip()), flush=True)
     if r.returncode != 0:
         sys.exit("driver: partitioning through the guest agent failed")
+    # "parts: root=/dev/sda2 ..." (-M)
+    m = re.search(r'parts:((?: \w+=/dev/\w+)+)', r.stdout)
+    parts.update(p.split('=') for p in (m.group(1).split() if m else []))
     # "disks: /dev/sdX ..." (RAID): the members in disk order
     m = re.search(r'disks:((?: /dev/\w+)+)', r.stdout)
     return m.group(1).split() if m else []
@@ -186,8 +652,15 @@ def start_partitions():
     t.send(ENTER)
     t.expect('Partition Selection Menu', 60)
 
-FILESYSTEMS = ['ext4', 'btrfs', 'ext3', 'ext2', 'xfs', 'vfat']
-MOUNTPOINTS = ['/', '/boot']
+def pick(dev, fs, mnt, clean=True):
+    """assign() for a device that step M must list; clean=False keeps the
+    filesystem that is there"""
+    t.choose(dev)
+    filesystem(fs, mnt, clean)
+
+def pick_boot():
+    if 'boot' in parts:
+        pick(parts['boot'], 'vfat' if uefi else 'ext4', '/boot')
 
 def assign(dev, fs, mnt):
     """In the Partition Selection Menu: format /dev/DEV as FS and mount it
@@ -196,13 +669,18 @@ def assign(dev, fs, mnt):
     t.send('N'); t.send(ENTER)
     t.expect('Enter special device node', 60)
     t.send(dev + ENTER)                 # after the given "/dev/"
+    filesystem(fs, mnt)
+
+def filesystem(fs, mnt, clean=True):
     t.expect('Filesystem Selection Menu', 60)
-    t.send(DOWN * FILESYSTEMS.index(fs)); t.send(ENTER)
+    t.choose(fs)
     t.expect('Select a mount point', 60)
-    t.send(DOWN * MOUNTPOINTS.index(mnt)); t.send(ENTER)
+    t.choose(mnt)
     t.expect('Formatting it will destroy', 60)
-    t.send(TAB); t.send(ENTER)          # yes (the default is no)
-    if fs.startswith('ext'):
+    if clean:
+        t.send(TAB)                     # yes (the default is no)
+    t.send(ENTER)
+    if clean and fs.startswith('ext'):
         t.expect('Check for errors', 60)
         t.send(ENTER)                   # no
     t.expect('Partition Selection Menu', 60)
@@ -216,10 +694,138 @@ def done_partitions():
     t.expect('Enter the size', 60)
     t.send(ENTER)
 
+# ------------------------------------------------------- passphrase at boot
+# systemd's question is "Please enter passphrase for disk NAME (crypt0):"
+QUESTION = 'enter passphrase for'
+
+def serial_passphrase():
+    if t.expect([QUESTION, 'login:'], 600) != QUESTION:
+        sys.exit("driver: the system started without asking for the passphrase")
+    t.send(passphrase + '\r')
+    print("driver: %4ds entered the passphrase on the serial console" % (time.time() - START), flush=True)
+
+SECOND = "the passphrase was asked for a second time (it was wrong, or another device asks for its own)"
+
+def monitor(command):
+    r = subprocess.run(['bash', '-c', env['MONITOR'], 'monitor', command], capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit("driver: the monitor command '%s' failed: %s" % (command, (r.stderr or r.stdout).strip()))
+    return r.stdout.strip()
+
+def installed():
+    """Does the guest agent of the installed system answer?"""
+    return subprocess.run(['bash', '-c', env['INSTALLED']], stdin=subprocess.DEVNULL,
+                          capture_output=True).returncode == 0
+
+def key_name(c):
+    if 'a' <= c <= 'z' or '0' <= c <= '9':
+        return c
+    sys.exit("driver: can't type '%s' with sendkey: use lower case letters and digits" % c)
+
+def questions(ppm):
+    """The passphrase questions in a screenshot of a text console: for each,
+    whether something was typed (a row of equal characters, the asterisks).
+
+    There is no text to read, only pixels, and the font isn't known. But equal
+    characters have equal pixels: find the cells that are equal and different
+    in the same places as the letters of "passphrase for ". That pattern is
+    too particular for another text to have it."""
+    text = 'passphrase for '
+    m = re.match(rb'P6\s+(\d+)\s+(\d+)\s+255\s', ppm)
+    if not m or len(ppm) < m.end() + int(m.group(1)) * int(m.group(2)) * 3:
+        raise ValueError('not a whole PPM image')
+    width, height, pixels = int(m.group(1)), int(m.group(2)), ppm[m.end():]
+    first = [text.index(c) for c in text]
+    for w, h in ((8, 16), (16, 32), (9, 16), (8, 14), (8, 8), (12, 24), (12, 22), (10, 18)):
+        found = []
+        for y in range(0, height - h + 1, h):
+            lines = [pixels[(y + n) * width * 3:(y + n + 1) * width * 3] for n in range(h)]
+            if all(line == line[:3] * width for line in lines):
+                continue                # an empty row
+            cells = [b''.join(line[x:x + w * 3] for line in lines) for x in range(0, (width - w + 1) * 3, w * 3)]
+            blank = [cell == cell[:3] * (w * h) for cell in cells]
+            for x in range(len(cells) - len(text) + 1):
+                part = cells[x:x + len(text)]
+                if ([part.index(c) for c in part] == first and
+                        [blank[x + n] for n in range(len(text))] == [c == ' ' for c in text]):
+                    rest = range(x + len(text), len(cells) - 3)
+                    found.append(any(not blank[n] and cells[n] == cells[n + 1] == cells[n + 2] == cells[n + 3]
+                                     for n in rest))
+                    break
+        if found:
+            return found
+    return []
+
+def vga_questions(folder):
+    path = os.path.join(folder, 'screen.ppm')
+    if os.path.exists(path):
+        os.unlink(path)
+    said = monitor('screendump ' + path)
+    for _ in range(10):                 # until all of it is written
+        try:
+            with open(path, 'rb') as f:
+                return questions(f.read())
+        except (OSError, ValueError):
+            t._read(0.2)
+    sys.exit("driver: no screenshot of the VGA console: " + (said or 'screendump wrote nothing'))
+
+def vga_passphrase(folder):
+    """Type the passphrase at the question on the VGA console, once, and watch
+    for another question until the system is up"""
+    deadline = time.time() + 600
+    n = 0
+    while not vga_questions(folder):
+        n += 1
+        # The live system can't be meant: INSTALLED tells them apart
+        if n % 5 == 0 and installed():
+            sys.exit("driver: the system started without asking for the passphrase")
+        if time.time() > deadline:
+            sys.exit("driver: no question for the passphrase on the VGA console after 10 minutes")
+        t._read(1)
+    print("driver: %4ds the VGA console asks for the passphrase" % (time.time() - START), flush=True)
+    time.sleep(1)
+    for c in passphrase:
+        monitor('sendkey ' + key_name(c))
+        time.sleep(0.1)
+    monitor('sendkey ret')
+    print("driver: %4ds typed the passphrase on the VGA console" % (time.time() - START), flush=True)
+    typed, echoed, waiting = time.time(), False, 0
+    while not installed():
+        shown = vga_questions(folder)
+        echoed = echoed or any(shown)
+        # a question without asterisks waits. Several times in a row, as the
+        # keys may still be on their way
+        waiting = waiting + 1 if not all(shown) else 0
+        if waiting >= 3 and time.time() - typed > 8:
+            sys.exit("driver: " + (SECOND if echoed else "the VGA console still asks for the passphrase: "
+                                   "the keys didn't arrive, or it asks for a second time"))
+        if time.time() - typed > 600:
+            sys.exit("driver: the system isn't up 10 minutes after the passphrase was typed")
+        t._read(2)
+
+def unlock():
+    if env['LOADER'] == 'systemd':
+        folder = tempfile.mkdtemp(prefix='test-install-screen-')
+        try:
+            vga_passphrase(folder)
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+    else:
+        serial_passphrase()
+        start = time.time()
+        while not installed():
+            if QUESTION in t.text[t.pos:]:
+                sys.exit("driver: " + SECOND)
+            if time.time() - start > 600:
+                sys.exit("driver: the system isn't up 10 minutes after the passphrase was entered")
+            t._read(2)
+    print("driver: %4ds the system is up after one question for the passphrase" % (time.time() - START), flush=True)
+
 def drive(sock_path, log_path, phase):
     global t
     t = Term(sock_path, log_path)
     if phase == 'install':
+        t.unwanted = [u for u in UNWANTED if scenario != 'home' or u != 'Swap is not encrypted']
         t.expect('Step 1 of 8', 300)
         t.send(ENTER)                       # I: introduction
         t.expect('WELCOME TO LUNAR', 60)    # the README
@@ -231,14 +837,10 @@ def drive(sock_path, log_path, phase):
             raid(int(env['RAID']))
         elif env['ROOTFS']:
             single()
+        elif scenario:
+            {'home': home, 'keep': keep}[scenario]()
         else:
-            t.send(ENTER)                   # P: partition discs
-            t.expect('Disk Selection Menu', 60)
-            t.send(ENTER)                   # the first disk
-            t.expect('Partitioning Menu', 60)
-            t.send(ENTER)                   # express_mkpart
-            t.expect('Are you certain', 60)
-            t.send(ENTER)
+            guided()
         t.expect('Step 6 of 8', 120, fails)
         t.send(ENTER)                       # L: boot loader
         t.expect('Boot loader menu', 60)
@@ -266,7 +868,12 @@ def drive(sock_path, log_path, phase):
             t.send(TAB); t.send(ENTER)      # Done
             t.expect('Step 7 of 8', 60, fails)
             t.send('T'); t.send(ENTER)
+        if scenario == 'home':
+            # the swap file is on the plain /, while /home is encrypted
+            t.see('Swap is not encrypted', fail=('You should now be ready', 'will not boot'))
+            t.press('Yes')                  # the default is no
         t.expect('You should now be ready', 60, ('will not boot',))
+        t.unwanted = UNWANTED               # not a second time
         t.send(ENTER)
         t.expect('Are you ready to install lunar', 60)
         t.send(ENTER)
@@ -290,7 +897,6 @@ def drive(sock_path, log_path, phase):
             print("driver: leaving warned about the missing boot loader", flush=True)
             # fix the disks as a user would in the shell, then retry from the
             # boot loader step
-            import subprocess
             r = subprocess.run(['bash', '-c', env['RAID_FIX']], capture_output=True, text=True)
             print("driver: made partition 1 BIOS boot: " + (r.stdout.strip() or r.stderr.strip()), flush=True)
             if r.returncode != 0:
@@ -325,8 +931,16 @@ def drive(sock_path, log_path, phase):
         while True:
             t._read(5)
 
+    elif phase == 'unlock':
+        unlock()
+
     elif phase == 'login':
-        t.expect('login:', 600)
+        if passphrase:
+            serial_passphrase()
+            if t.expect(['login:', QUESTION], 600) == QUESTION:
+                sys.exit("driver: " + SECOND)
+        else:
+            t.expect('login:', 600)
         t.send('root' + ENTER)
         t.expect('Password:', 60)
         t.send(password + ENTER)
