@@ -26,19 +26,23 @@ t_open_p
 t_check "Close: the data is gone" t_has_mark /dev/mapper/crypt0
 t_new_dialogs
 
-# Erase, default answer
-block_devices init
-t_pick "$P" Erase
-t_expect yesno --text "$EQ" --answer default
-t_e_any
-t_e_y cancel
-luks_setup
-t_dialogs_done
-t_defaultno "$EQ"
-t_dm_exists crypt0 || t_fail "Erase, No: crypt0 was closed"
-t_check "Erase, No: $P is no longer LUKS2" t_is_luks2 "$P"
-t_check "Erase, No: the data is gone" t_has_mark /dev/mapper/crypt0
-t_new_dialogs
+# Erase, default answer: also asked, and nothing changes, with confirmations off
+for CONFIRM in on off; do
+  W="Erase, No [CONFIRM=$CONFIRM]"
+  block_devices init
+  t_pick "$P" Erase
+  t_expect yesno --text "$EQ" --answer default
+  t_e_any
+  t_e_y cancel
+  luks_setup
+  t_dialogs_done
+  t_defaultno "$EQ"
+  t_dm_exists crypt0 || t_fail "$W: crypt0 was closed"
+  t_check "$W: $P is no longer LUKS2" t_is_luks2 "$P"
+  t_check "$W: the data is gone" t_has_mark /dev/mapper/crypt0
+  t_new_dialogs
+done
+CONFIRM=on
 
 # Erase, Yes
 block_devices init

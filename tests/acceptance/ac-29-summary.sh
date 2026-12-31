@@ -48,6 +48,21 @@ if 'ext4' not in boot[0] or 'ext4' not in root[0]:
     bad('filesystems missing: %r' % lines)
 if not re.search(r'\b111(\.0)? GB', root[0]):
     bad('root is not listed with 111 GB: %r' % root[0])
+# /boot ends at 512 MB; swap is 16128 MB (MemTotal 8000000 kB). One GB is
+# 1024 MB, rounded either way; /boot may also be given in MB.
+def sizes(line):
+    return re.findall(r'(?<![\w.])(\d+(?:\.\d+)?) ?(GB|MB)\b', line)
+def size_is(line, gb, mb):
+    found = sizes(line)
+    if len(found) != 1:
+        return False
+    n, unit = found[0]
+    lo, hi = gb if unit == 'GB' else mb
+    return lo <= float(n) <= hi
+if not size_is(boot[0], (0.5, 0.5), (498, 538)):
+    bad('/boot is not listed with 0.5 GB: %r' % boot[0])
+if not size_is(swap[0], (15.7, 15.8), (16128, 16128)):
+    bad('swap is not listed with 15.8 GB (16128 MB): %r' % swap[0])
 if 'encrypted' in boot[0].replace('not encrypted', ''):
     bad('/boot is marked encrypted')
 for l in root + swap:

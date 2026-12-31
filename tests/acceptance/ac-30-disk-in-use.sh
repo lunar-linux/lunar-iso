@@ -33,20 +33,24 @@ t_all_open()
   t_dm_exists lunar-root && t_dm_exists lunar-home || t_fail "$1: group lunar was deactivated"
 }
 
-# No: nothing is closed and the tool does not start
-t_step_p cfdisk "$D" default
-t_run_p
-t_eq "question" "$W_QD" "$(t_dlog get ntext yesno "$W_CLOSED")"
-t_defaultno "$W_CLOSED"
-[ ! -e "$ACC_T/cfdisk.log" ] || t_fail "No, yet cfdisk was started"
-t_all_open "No (cfdisk)"
-t_new_dialogs
+# No: nothing is closed and the tool does not start; asked also with
+# confirmations off
+for CONFIRM in on off; do
+  t_step_p cfdisk "$D" default
+  t_run_p
+  t_eq "question" "$W_QD" "$(t_dlog get ntext yesno "$W_CLOSED")"
+  t_defaultno "$W_CLOSED"
+  [ ! -e "$ACC_T/cfdisk.log" ] || t_fail "No, yet cfdisk was started"
+  t_all_open "No (cfdisk)"
+  t_new_dialogs
 
-t_step_p express_mkpart "$D" default
-t_run_p
-t_eq "question before the guided layout" "$W_QD" "$(t_dlog get ntext yesno "$W_CLOSED")"
-t_all_open "No (guided)"
-t_new_dialogs
+  t_step_p express_mkpart "$D" default
+  t_run_p
+  t_eq "question before the guided layout" "$W_QD" "$(t_dlog get ntext yesno "$W_CLOSED")"
+  t_all_open "No (guided)"
+  t_new_dialogs
+done
+CONFIRM=on
 
 # Yes: closed before the tool runs
 t_step_p cfdisk "$D" yes

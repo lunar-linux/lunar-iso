@@ -28,7 +28,7 @@ t_too_small() # LAYOUT
 
 t_one_gb() # LAYOUT
 {
-  local D last end
+  local D last end root
   t_teardown
   D=$(t_mkdisk 2200)
   t_fresh_installer
@@ -40,14 +40,20 @@ t_one_gb() # LAYOUT
   t_dialogs_done
   last=$(t_partitions_of "$D" | tail -n 1)
   IFS=$'\t' read -r _ _ end _ <<< "$last"
+  # GPT and alignment need less than 2 MiB at the end
+  (( end >= 2198 * 1048576 )) || t_fail "$1, 2200 MB: root does not get everything: ends at $end"
   case $1 in
     encrypted)
-      (( end >= 2198 * 1048576 )) || t_fail "$1, 2200 MB: root does not get everything: ends at $end"
       t_record /
       t_eq "$1: / device" /dev/mapper/crypt0 "$DEV"
       ;;
     *)
       t_eq "$1, 2200 MB: free space in the group" 0 "$(t_vg_free_bytes lunar)"
+      # 2200 MB less the BIOS boot partition, /boot, 220 MB swap and the
+      # GPT, LUKS and LVM overhead
+      root=$(t_lv_bytes lunar/root)
+      (( root >= 1420 * 1048576 && root <= 1480 * 1048576 )) ||
+        t_fail "$1, 2200 MB: root does not get everything: $root bytes"
       t_record /
       t_eq "$1: / device" /dev/lunar/root "$DEV"
       ;;

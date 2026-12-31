@@ -30,25 +30,28 @@ t_add()
   t_new_dialogs
 }
 
-t_add lunar "$PLAIN"
-t_eq "disks of group lunar" "/dev/mapper/crypt0 " "$(t_pvs_of lunar)"
-t_add data /dev/mapper/crypt1
-t_eq "disks of group data" "${D}p3 " "$(t_pvs_of data)"
+# No is the default, also with confirmations off
+for CONFIRM in on off; do
+  t_add lunar "$PLAIN"
+  t_eq "disks of group lunar" "/dev/mapper/crypt0 " "$(t_pvs_of lunar)"
+  t_add data /dev/mapper/crypt1
+  t_eq "disks of group data" "${D}p3 " "$(t_pvs_of data)"
 
-# a new group with one of each
-block_devices init
-t_e_g 'New group'
-t_expect input --text "$W_NAME"
-t_expect checklist --title 'Disks for volume group lunar1' --pick "$PLAIN" --pick /dev/mapper/crypt1
-t_expect yesno --text "$(t_question lunar1)" --answer default
-t_expect checklist --title 'Disks for volume group lunar1' --answer cancel --optional
-t_expect input --text "$W_NAME" --answer cancel --optional
-t_e_group lunar1 cancel --optional
-t_e_g cancel
-lvm_setup
-t_dialogs_done
-t_defaultno "$(t_question lunar1)"
-! t_vg_exists lunar1 || t_fail "group lunar1 was created although the answer was No"
-t_eq "content of $PLAIN" "" "$(t_content "$PLAIN")"
-t_eq "content of crypt1" "" "$(t_content /dev/mapper/crypt1)"
+  # a new group with one of each
+  block_devices init
+  t_e_g 'New group'
+  t_expect input --text "$W_NAME"
+  t_expect checklist --title 'Disks for volume group lunar1' --pick "$PLAIN" --pick /dev/mapper/crypt1
+  t_expect yesno --text "$(t_question lunar1)" --answer default
+  t_expect checklist --title 'Disks for volume group lunar1' --answer cancel --optional
+  t_expect input --text "$W_NAME" --answer cancel --optional
+  t_e_group lunar1 cancel --optional
+  t_e_g cancel
+  lvm_setup
+  t_dialogs_done
+  t_defaultno "$(t_question lunar1)"
+  ! t_vg_exists lunar1 || t_fail "group lunar1 was created although the answer was No"
+  t_eq "content of $PLAIN" "" "$(t_content "$PLAIN")"
+  t_eq "content of crypt1" "" "$(t_content /dev/mapper/crypt1)"
+done
 t_pass

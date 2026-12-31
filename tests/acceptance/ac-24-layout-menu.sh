@@ -40,6 +40,12 @@ t_e_pw cancel
 t_cancelled "Cancel at the passphrase"
 t_new_dialogs
 
+t_e_layout "$D" encrypted
+t_e_pw lunar123
+t_e_pw2 cancel
+t_cancelled "Cancel at the second passphrase question"
+t_new_dialogs
+
 t_e_layout "$D" lvm
 t_expect input --text 'Size in GB (1-' --answer cancel
 t_cancelled "Cancel at the size"

@@ -42,15 +42,21 @@ t_row()
 
   if [ "$question" = yes ]; then
     t_contains "$name: swap_problem" "$(t_norm "$(swap_problem)")" 'Swap is not encrypted'
-    before=$(t_checksum "$D")
-    t_expect msgbox --text "$W_READY" --optional --group t
-    t_expect yesno --text "$W_SURE" --answer yes --optional --group t
-    t_expect yesno --text "$W_Q" --answer default --group t
-    transfer
-    t_dialogs_done
-    t_defaultno "$W_Q"
-    [ ! -e "$ACC_T/mkfs.log" ] || t_fail "$name: No, yet: $(cat "$ACC_T/mkfs.log")"
-    t_eq "$name: the disk after No" "$before" "$(t_checksum "$D")"
+    # asked, and No by default, also with confirmations off
+    for CONFIRM in on off; do
+      STEP=7
+      before=$(t_checksum "$D")
+      t_expect msgbox --text "$W_READY" --optional --group t
+      t_expect yesno --text "$W_SURE" --answer yes --optional --group t
+      t_expect yesno --text "$W_Q" --answer default --group t
+      transfer
+      t_dialogs_done
+      t_defaultno "$W_Q"
+      [ ! -e "$ACC_T/mkfs.log" ] || t_fail "$name [CONFIRM=$CONFIRM]: No, yet: $(cat "$ACC_T/mkfs.log")"
+      t_eq "$name [CONFIRM=$CONFIRM]: the disk after No" "$before" "$(t_checksum "$D")"
+      t_new_dialogs
+    done
+    CONFIRM=on
   else
     t_eq "$name: swap_problem" "" "$(swap_problem)"
     t_expect msgbox --text "$W_READY" --optional

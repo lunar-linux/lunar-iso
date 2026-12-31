@@ -26,16 +26,20 @@ t_ask()
   t_dialogs_done
 }
 
-t_ask home "$QV" default
-t_eq "question for a volume" "$QV" "$(t_dlog get ntext yesno 'Delete volume home')"
-t_defaultno "$QV"
-t_eq "volumes after No" "home root " "$(t_lvs_of lunar)"
-t_new_dialogs
-t_ask 'Delete group' "$QG" default
-t_eq "question for the group" "$QG" "$(t_dlog get ntext yesno 'Delete volume group')"
-t_defaultno "$QG"
-t_eq "volumes after No" "home root " "$(t_lvs_of lunar)"
-t_new_dialogs
+# No is the default, also with confirmations off
+for CONFIRM in on off; do
+  t_ask home "$QV" default
+  t_eq "question for a volume" "$QV" "$(t_dlog get ntext yesno 'Delete volume home')"
+  t_defaultno "$QV"
+  t_eq "volumes after No" "home root " "$(t_lvs_of lunar)"
+  t_new_dialogs
+  t_ask 'Delete group' "$QG" default
+  t_eq "question for the group" "$QG" "$(t_dlog get ntext yesno 'Delete volume group')"
+  t_defaultno "$QG"
+  t_eq "volumes after No" "home root " "$(t_lvs_of lunar)"
+  t_new_dialogs
+done
+CONFIRM=on
 
 # refused: MESSAGE
 t_refused()
@@ -105,4 +109,19 @@ lvm_setup
 t_dialogs_done
 t_contains "G after deleting the group" "$(t_dlog get tags checklist 'Disks for volume group lunar')" "$P"
 t_contains "M after deleting the group" "$(t_targets)" "$P"$'\t'"unassigned"
+t_new_dialogs
+
+# a group without volumes
+t_vg_fixture lunar "$P"
+QE='Delete volume group lunar?'
+for CONFIRM in on off; do
+  t_ask 'Delete group' "$QE" default
+  t_eq "[CONFIRM=$CONFIRM] question for an empty group" "$QE" "$(t_dlog get ntext yesno 'Delete volume group')"
+  t_defaultno "$QE"
+  t_vg_exists lunar || t_fail "[CONFIRM=$CONFIRM] the empty group is gone after No"
+  t_new_dialogs
+done
+CONFIRM=on
+t_ask 'Delete group' "$QE" yes
+! t_vg_exists lunar || t_fail "the empty group still exists after Yes"
 t_pass

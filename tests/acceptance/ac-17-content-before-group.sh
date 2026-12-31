@@ -22,19 +22,23 @@ t_new_group()
   t_expect yesno --text "$(t_question "$P")" --answer "$1"
 }
 
-t_new_group default
-t_expect checklist --title "$W_TITLE" --answer cancel --optional
-t_expect input --text "$W_NAME" --answer cancel --optional
-t_e_group lunar cancel --optional
-t_e_g cancel
-lvm_setup
-t_dialogs_done
-t_eq "question" "$(t_question "$P")" "$(t_dlog get ntext yesno 'Adding it to a volume group')"
-t_defaultno "$(t_question "$P")"
-t_eq "content of $P" ext4 "$(t_content "$P")"
-t_check "the file on $P is gone" t_has_mark "$P"
-! t_vg_exists lunar || t_fail "group lunar was created although the answer was No"
-t_new_dialogs
+# No is the default, also with confirmations off
+for CONFIRM in on off; do
+  t_new_group default
+  t_expect checklist --title "$W_TITLE" --answer cancel --optional
+  t_expect input --text "$W_NAME" --answer cancel --optional
+  t_e_group lunar cancel --optional
+  t_e_g cancel
+  lvm_setup
+  t_dialogs_done
+  t_eq "question" "$(t_question "$P")" "$(t_dlog get ntext yesno 'Adding it to a volume group')"
+  t_defaultno "$(t_question "$P")"
+  t_eq "content of $P" ext4 "$(t_content "$P")"
+  t_check "the file on $P is gone" t_has_mark "$P"
+  ! t_vg_exists lunar || t_fail "[CONFIRM=$CONFIRM] group lunar was created although the answer was No"
+  t_new_dialogs
+done
+CONFIRM=on
 
 t_new_group yes
 t_e_any
@@ -63,17 +67,21 @@ t_add_disk()
   t_expect yesno --text "$(t_question "$P")" --answer "$1"
 }
 
-t_add_disk default
-t_expect select --title "$W_TITLE" --answer cancel --optional
-t_e_group lunar cancel --optional
-t_e_g cancel
-lvm_setup
-t_dialogs_done
-t_eq "question" "$(t_question "$P")" "$(t_dlog get ntext yesno 'Adding it to a volume group')"
-t_defaultno "$(t_question "$P")"
-t_eq "disks of group lunar" "$BASE " "$(t_pvs_of lunar)"
-t_check "the file on $P is gone" t_has_mark "$P"
-t_new_dialogs
+# No is the default, also with confirmations off
+for CONFIRM in on off; do
+  t_add_disk default
+  t_expect select --title "$W_TITLE" --answer cancel --optional
+  t_e_group lunar cancel --optional
+  t_e_g cancel
+  lvm_setup
+  t_dialogs_done
+  t_eq "question" "$(t_question "$P")" "$(t_dlog get ntext yesno 'Adding it to a volume group')"
+  t_defaultno "$(t_question "$P")"
+  t_eq "[CONFIRM=$CONFIRM] disks of group lunar" "$BASE " "$(t_pvs_of lunar)"
+  t_check "the file on $P is gone" t_has_mark "$P"
+  t_new_dialogs
+done
+CONFIRM=on
 
 t_add_disk yes
 t_e_any

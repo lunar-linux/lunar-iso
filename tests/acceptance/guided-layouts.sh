@@ -58,6 +58,7 @@ t_guided() # LAYOUT bios|uefi
       t_record swap
       t_eq "$tag: swap device" "$swap" "$DEV"
       t_eq "$tag: swap filesystem" swap "$FS"
+      t_eq "$tag: swap format" yes "$FORMAT"
       t_eq "$tag: records" 3 "${#PARTITIONS[@]}"
       t_eq "$tag: SWAPFILE" "" "$SWAPFILE"
       ;;
@@ -73,6 +74,9 @@ t_guided() # LAYOUT bios|uefi
       ;;
     lvm | encrypted-lvm)
       t_eq "$tag: partitions after /boot" 1 "$rest"
+      # all remaining space: GPT and alignment need less than 2 MiB at the end
+      (( end >= 10238 * W_MIB )) ||
+        t_fail "$tag: the last partition does not reach the end of the disk: ends at $end"
       if [ "$layout" = lvm ]; then
         t_eq "$tag: disks of group lunar" "$p " "$(t_pvs_of lunar)"
         t_no_crypt || t_fail "$tag: a LUKS device is open"
@@ -88,6 +92,7 @@ t_guided() # LAYOUT bios|uefi
       t_record swap
       t_eq "$tag: swap device" /dev/lunar/swap "$DEV"
       t_eq "$tag: swap filesystem" swap "$FS"
+      t_eq "$tag: swap format" yes "$FORMAT"
       t_eq "$tag: records" 3 "${#PARTITIONS[@]}"
       t_eq "$tag: SWAPFILE" "" "$SWAPFILE"
       ;;

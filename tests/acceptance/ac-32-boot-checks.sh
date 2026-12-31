@@ -19,7 +19,9 @@ W_BOOT_LUKS="/boot is encrypted, so the boot loader can't read the kernels in it
 W_BOOT_LVM="/boot is on LVM, where the boot loader may not find the kernels. $W_FIX"
 W_ROOT_LUKS="/ is encrypted, so the boot loader can't read the kernels in /boot. $W_ADD"
 W_ROOT_LVM="/ is on LVM, where the boot loader may not find the kernels. $W_ADD"
-W_LILO="lilo can't start a system with / on LVM or encrypted. Pick another boot loader (step L): grub2 and systemd-boot can."
+W_OLD="can't start a system with / on LVM or encrypted. Pick another boot loader (step L): grub2 and systemd-boot can."
+W_LILO="lilo $W_OLD"
+W_GRUB="grub $W_OLD"
 
 # select_ LOADER bios|uefi ROOTDEV [BOOTDEV BOOTFS]
 t_select_()
@@ -46,6 +48,12 @@ t_select_ systemd uefi "${D}p3" /dev/lunar/boot vfat
 t_problem "/boot on lunar/boot" "$W_BOOT_LVM"
 t_select_ lilo bios /dev/lunar/root "${D}p4" ext4
 t_problem "lilo with / on LVM" "$W_LILO"
+t_select_ grub bios /dev/lunar/root "${D}p4" ext4
+t_problem "grub with / on LVM" "$W_GRUB"
+t_select_ grub bios /dev/mapper/crypt0 "${D}p4" ext4
+t_problem "grub with / on LUKS" "$W_GRUB"
+t_select_ lilo bios /dev/mapper/crypt0 "${D}p4" ext4
+t_problem "lilo with / on LUKS" "$W_LILO"
 t_select_ systemd uefi /dev/mapper/crypt0 "${D}p5" vfat
 t_problem "/ on crypt0, vfat /boot, systemd-boot" ""
 t_select_ none bios /dev/mapper/crypt0
@@ -57,14 +65,18 @@ t_step_t() # TEXT
   local before
   before=$(t_checksum "$D")
   t_fake_failing_mkfs
-  t_expect msg --text "$1"
-  t_expect yesno --text 'Install anyway?' --answer default
-  transfer
-  t_dialogs_done
-  t_defaultno 'Install anyway?'
-  t_eq "the disk after No" "$before" "$(t_checksum "$D")"
-  [ ! -e "$ACC_T/mkfs.log" ] || t_fail "No, yet a filesystem was made"
-  t_new_dialogs
+  # asked, and No by default, also with confirmations off
+  for CONFIRM in on off; do
+    t_expect msg --text "$1"
+    t_expect yesno --text 'Install anyway?' --answer default
+    transfer
+    t_dialogs_done
+    t_defaultno 'Install anyway?'
+    t_eq "[CONFIRM=$CONFIRM] the disk after No" "$before" "$(t_checksum "$D")"
+    [ ! -e "$ACC_T/mkfs.log" ] || t_fail "[CONFIRM=$CONFIRM] No, yet a filesystem was made"
+    t_new_dialogs
+  done
+  CONFIRM=on
 }
 t_select_ grub2 bios /dev/mapper/crypt0
 t_step_t "$W_ROOT_LUKS"
