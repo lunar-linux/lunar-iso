@@ -5,7 +5,7 @@ test covers yet. Each script's header lists all of its options.
 
 | Script                         | What it tests                                                      | Run by the CI |
 |--------------------------------|--------------------------------------------------------------------|---------------|
-| `scripts/test-install`         | the ISO: installs with lunar-install in a VM, boots the result     | yes, 17 tests |
+| `scripts/test-install`         | the ISO: installs with lunar-install in a VM, boots the result     | yes, 24 tests |
 | `scripts/test-install-proxmox` | the same on a Proxmox VE node (`test-install -H proxmox`)          | no            |
 | `scripts/test-cloudimage`      | the cloud image: NoCloud provisioning, under BIOS and UEFI         | yes, 2 tests  |
 | `scripts/test-kernel-iso`      | boots another kernel against an existing ISO, for kernel debugging | no            |
@@ -19,7 +19,8 @@ would, over the serial console, and checks the installed system:
 1. Creates a throwaway VM (2 GB, 2 cores, 10 GB disks by default) and boots
    the ISO.
 2. Steps through lunar-install: disk selection, partitioning (express, or
-   prepared through the guest agent for RAID and `-f`), filesystems, swap,
+   prepared through the guest agent for RAID, `-f` and `-M`),
+   encryption and volume groups with `-L` and `-M`, filesystems, swap,
    boot loader, the package transfer, the root password.
 3. Reboots into the installed system. With grub2, root logs in on the
    serial console that the installer set up for it.
@@ -31,7 +32,12 @@ would, over the serial console, and checks the installed system:
    `\EFI\BOOT\BOOTX64.EFI` is a copy of it, the grub2 fallback. It
    prints the kernel, command line, mounts and package count. With `-u -g`
    it then deletes that entry and boots again: the firmware must find the
-   fallback.
+   fallback. With `-L` and `-M` it also checks what `/`, `/home` and swap
+   are on, the active volumes and `/etc/crypttab`. With LUKS it enters the
+   passphrase once at boot, on the serial console with grub2 and on the VGA
+   console with systemd-boot (a second question fails the test), and checks
+   that the passphrase is in no file or command line and that there are no
+   key files. See [installer-storage.md](installer-storage.md).
 5. With `-x N`: removes RAID member disk N, boots again and checks that
    md0 comes up degraded and the system still reaches `running`.
 
@@ -56,17 +62,21 @@ Two hosts:
 
 The options that pick what gets tested:
 
-| Option  | Tests                                                                                                                                   |
-|---------|-----------------------------------------------------------------------------------------------------------------------------------------|
-| (none)  | BIOS (SeaBIOS), grub2 in the MBR, a virtio SCSI disk, express partitioning                                                              |
-| `-u`    | UEFI (OVMF, q35) and systemd-boot                                                                                                       |
-| `-g`    | with `-u`: grub2 instead of systemd-boot; no grub2 disk question, Lunar's entry booted, then a boot through the fallback without it  |
-| `-n`    | an NVMe disk (`/dev/nvme0n1pN` names)                                                                                                   |
-| `-r N`  | / on an md RAID array over N disks, made in the installer's RAID step; the disks are found by their serials, as the kernel names vary   |
-| `-l 5`  | RAID5 instead of RAID1 (needs `-r 3` or more)                                                                                           |
-| `-B`    | RAID with BIOS but no BIOS boot partitions: the installer must refuse grub2 and warn; the test then fixes the partitions and retries    |
-| `-x N`  | after the checks, boot again without RAID member disk N (0 is the first, with /boot under UEFI)                                         |
-| `-f FS` | / on ext4, xfs, btrfs, ext3 or ext2, without a separate /boot (with `-u` the installer must first refuse to go on without a vfat /boot) |
+| Option      | Tests                                                                                                                                   |
+|-------------|-----------------------------------------------------------------------------------------------------------------------------------------|
+| (none)      | BIOS (SeaBIOS), grub2 in the MBR, a virtio SCSI disk, express partitioning                                                              |
+| `-u`        | UEFI (OVMF, q35) and systemd-boot                                                                                                       |
+| `-g`        | with `-u`: grub2 instead of systemd-boot; no grub2 disk question, Lunar's entry booted, then a boot through the fallback without it     |
+| `-n`        | an NVMe disk (`/dev/nvme0n1pN` names)                                                                                                   |
+| `-r N`      | / on an md RAID array over N disks, made in the installer's RAID step; the disks are found by their serials, as the kernel names vary   |
+| `-l 5`      | RAID5 instead of RAID1 (needs `-r 3` or more)                                                                                           |
+| `-B`        | RAID with BIOS but no BIOS boot partitions: the installer must refuse grub2 and warn; the test then fixes the partitions and retries    |
+| `-x N`      | after the checks, boot again without RAID member disk N (0 is the first, with /boot under UEFI)                                         |
+| `-f FS`     | / on ext4, xfs, btrfs, ext3 or ext2, without a separate /boot (with `-u` the installer must first refuse to go on without a vfat /boot) |
+| `-L LAYOUT` | the guided layout `lvm`, `encrypted` or `encrypted-lvm`; not with `-r`, `-f` or `-M`                                                    |
+| `-M home`   | / on a plain partition, /home on LUKS                                                                                                   |
+| `-M raid`   | with `-r 2`: LUKS on md0, the group `lunar` on that, / on its volume `root`                                                             |
+| `-M keep`   | a reinstall: / is formatted and /home, both LUKS with one passphrase, is kept with a file in it                                         |
 
 ## The cloud image test
 
@@ -103,31 +113,39 @@ branches in parallel on the build host:
 
 **Installer tests**, one VM at a time. The suites are in `conf/tests`,
 which the pipeline reads with `scripts/run-tests -l SUITE`: `TESTS=full`
-(the weekly default) runs all 17; `TESTS=smoke` only the first two;
-`TESTS=pr` (the default of the moonbase PR builds) the 12 that install and
-boot every disk type, RAID level and filesystem, without the degraded and
+(the weekly default) runs all 24; `TESTS=smoke` only the first two;
+`TESTS=pr` (the default of the moonbase PR builds) the 14 that install and
+boot every disk type, RAID level and filesystem, and encrypted LVM under
+BIOS and UEFI, without the degraded and
 broken-boot RAID tests (`raid1-bios-B` and the four `-x` tests), which the
 weekly build covers.
 
-| Test             | Options             | Catches                                                                                            |
-|------------------|---------------------|----------------------------------------------------------------------------------------------------|
-| `scsi-bios`      | (defaults)          | the basic BIOS install: grub2, express partitioning                                                |
-| `scsi-uefi`      | `-u`                | the basic UEFI install: ESP as /boot, systemd-boot                                                 |
-| `nvme-bios`      | `-n`                | NVMe partition names, grub2 on NVMe                                                                |
-| `nvme-uefi-grub2`| `-n -u -g`          | the same with UEFI and grub2: no disk question, its EFI entry booted, the fallback boots without it |
-| `raid1-bios`     | `-r 2`              | / on RAID1, grub2 on every member disk, md in the initramfs                                        |
-| `raid5-bios`     | `-r 3 -l 5`         | / on RAID5                                                                                         |
-| `raid1-uefi`     | `-r 2 -u`           | RAID1 root with the ESP outside the array                                                          |
-| `raid5-uefi`     | `-r 3 -l 5 -u`      | RAID5 root with UEFI                                                                               |
-| `raid1-bios-B`   | `-r 2 -B`           | the installer's check for missing BIOS boot partitions                                             |
-| `raid1-bios-x0`  | `-r 2 -x 0`         | booting degraded without the first disk (grub2 on the second, the initramfs starting md0 degraded) |
-| `raid5-bios-x0`  | `-r 3 -l 5 -x 0`    | the same for RAID5                                                                                 |
-| `raid1-uefi-x1`  | `-r 2 -u -x 1`      | booting degraded under UEFI without the second disk                                                |
-| `raid5-uefi-x1`  | `-r 3 -l 5 -u -x 1` | the same for RAID5                                                                                 |
-| `xfs-bios`       | `-f xfs`            | / on xfs with no separate /boot: grub2 reads the kernels from xfs                                  |
-| `xfs-uefi`       | `-f xfs -u`         | the installer refusing to go on without a vfat /boot, then / on xfs with the ESP as /boot          |
-| `btrfs-bios`     | `-f btrfs`          | / on btrfs, grub2 reading the kernels from it                                                      |
-| `raid1-xfs-bios` | `-r 2 -f xfs`       | md0 formatted as xfs                                                                               |
+| Test                   | Options               | Catches                                                                                             |
+|------------------------|-----------------------|-----------------------------------------------------------------------------------------------------|
+| `scsi-bios`            | (defaults)            | the basic BIOS install: grub2, express partitioning                                                 |
+| `scsi-uefi`            | `-u`                  | the basic UEFI install: ESP as /boot, systemd-boot                                                  |
+| `nvme-bios`            | `-n`                  | NVMe partition names, grub2 on NVMe                                                                 |
+| `nvme-uefi-grub2`      | `-n -u -g`            | the same with UEFI and grub2: no disk question, its EFI entry booted, the fallback boots without it |
+| `raid1-bios`           | `-r 2`                | / on RAID1, grub2 on every member disk, md in the initramfs                                         |
+| `raid5-bios`           | `-r 3 -l 5`           | / on RAID5                                                                                          |
+| `raid1-uefi`           | `-r 2 -u`             | RAID1 root with the ESP outside the array                                                           |
+| `raid5-uefi`           | `-r 3 -l 5 -u`        | RAID5 root with UEFI                                                                                |
+| `raid1-bios-B`         | `-r 2 -B`             | the installer's check for missing BIOS boot partitions                                              |
+| `raid1-bios-x0`        | `-r 2 -x 0`           | booting degraded without the first disk (grub2 on the second, the initramfs starting md0 degraded)  |
+| `raid5-bios-x0`        | `-r 3 -l 5 -x 0`      | the same for RAID5                                                                                  |
+| `raid1-uefi-x1`        | `-r 2 -u -x 1`        | booting degraded under UEFI without the second disk                                                 |
+| `raid5-uefi-x1`        | `-r 3 -l 5 -u -x 1`   | the same for RAID5                                                                                  |
+| `xfs-bios`             | `-f xfs`              | / on xfs with no separate /boot: grub2 reads the kernels from xfs                                   |
+| `xfs-uefi`             | `-f xfs -u`           | the installer refusing to go on without a vfat /boot, then / on xfs with the ESP as /boot           |
+| `btrfs-bios`           | `-f btrfs`            | / on btrfs, grub2 reading the kernels from it                                                       |
+| `raid1-xfs-bios`       | `-r 2 -f xfs`         | md0 formatted as xfs                                                                                |
+| `lvm-bios`             | `-L lvm`              | the guided LVM layout: / and swap on volumes                                                        |
+| `crypt-uefi`           | `-u -L encrypted`     | the guided encrypted layout: / on LUKS, swap file, passphrase on the VGA console                    |
+| `crypt-lvm-bios`       | `-L encrypted-lvm`    | guided LVM on LUKS with grub2, passphrase on the serial console                                     |
+| `crypt-lvm-uefi`       | `-u -L encrypted-lvm` | the same with systemd-boot, passphrase on the VGA console                                           |
+| `crypt-home-bios`      | `-M home`             | an encrypted /home only, unlocked after / is mounted                                                |
+| `raid1-crypt-lvm-bios` | `-r 2 -M raid`        | LVM on LUKS on RAID1                                                                                |
+| `crypt-keep-home`      | `-M keep`             | a reinstall that keeps an encrypted /home                                                           |
 
 **Cloud image tests**: `cloudimage-bios` and `cloudimage-uefi`, in every
 suite.
@@ -152,8 +170,8 @@ installer test's serial console log (`.log`).
   weekly run is x86_64 only.
 - **The cloud image on Proxmox**: the CI boots it in plain QEMU, not as a
   Proxmox clone with its cloud-init drive.
-- Anything the tests don't drive: other boot loaders (lilo), LVM, LUKS,
-  network or proxy settings in the installer, a non-default kernel, the
+- Anything the tests don't drive: other boot loaders (lilo), network
+  or proxy settings in the installer, a non-default kernel, the
   live system itself beyond starting the installer.
 
 ## Running the suites with make
@@ -235,3 +253,46 @@ scripts/test-install-proxmox -u /var/lib/vz/template/iso/lunar-VERSION.iso
 Follow a running installer test with `tail -f` on its serial log. A failed
 test keeps its VM: with qemu, its disks are in the work directory (`-w`);
 with Proxmox, the VM stays on the node.
+
+## Storage tests without a VM
+
+These test the installer's LVM, LUKS and RAID code (`lunar-install/lib`)
+without an ISO.
+
+**Unit tests** (`tests/unit`) replace the storage commands with shell
+functions, and need no root and no devices. They need Linux (bash 5, GNU
+tools):
+
+```sh
+for f in tests/unit/*.sh; do echo "$f"; bash "$f" || break; done
+```
+
+**Acceptance tests** (`tests/acceptance/ac-*.sh`) and **integration tests**
+(`tests/integration`, all but `common.sh`) use real LUKS and LVM on loop
+files, with a fake `dialog`. `tests/acceptance/run.sh` runs one file as root
+in a privileged Docker container:
+
+```sh
+bash tests/acceptance/run.sh tests/acceptance/ac-7-encrypt-partition.sh
+for f in tests/acceptance/ac-*.sh; do bash tests/acceptance/run.sh "$f"; done
+for f in tests/integration/*.sh; do
+  [ "${f##*/}" = common.sh ] || bash tests/acceptance/run.sh "$f"
+done
+```
+
+It exits with 0 on pass, 1 on failure and 3 when it could not run the test.
+
+- On a Mac, the repository must be in a folder that Docker shares.
+- Tests on loop devices run one at a time: they queue on a lock. A test
+  refuses to start when device-mapper names `cryptN` or `lunar*` exist
+  already, as on a Linux host that uses them itself.
+- Each test has 60 seconds, not counting the wait for the lock.
+- The image `lunar-iso-storage-test` is built on first use. Remove it after
+  changing `tests/acceptance/Dockerfile`.
+
+On a Mac, the unit tests run in the same image:
+
+```sh
+docker run --rm -v "$PWD":/repo:ro -w /repo lunar-iso-storage-test \
+  bash -c 'for f in tests/unit/*.sh; do echo "$f"; bash "$f" || break; done'
+```
