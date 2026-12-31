@@ -38,13 +38,16 @@ eq()
 # arrays: "ARRAY DISK..." lines, the RAID arrays with the disks below them; one
 #       on DISK keeps all its partitions busy
 # old_md: added to arrays by the first mkpart, as udev does with old data
+# mounts: "DEV MOUNTPOINTS" lines as lsblk -r prints them, [SWAP] for swap
+# late: "FILE LINE" lines, added to these files by Yes at the summary
+# elsewhere: active volumes on another disk of a group on DISK
 # busy: how many times wipefs still finds a partition in use
 # fail: this command line fails with 9 lines
 reset()
 { # [bios|uefi] [DISK_MB]
   local f
   rm -f "$DISK"?*
-  for f in calls vg pv open arrays old_md fail answers shown stdin slept log; do : > "$T/$f"; done
+  for f in calls vg pv open arrays old_md mounts late elsewhere fail answers shown stdin slept log; do : > "$T/$f"; done
   echo 0 > "$T/busy"
   echo "MemTotal: 2000000 kB" > "$MEMINFO"
   EFI_FIRMWARE_DIR=$T
@@ -96,7 +99,7 @@ wipefs()
   local n
   called wipefs "$@" || return
   n=$(cat "$T/busy")
-  if (( n > 0 )); then echo $(( n - 1 )) > "$T/busy"; return 1; fi
+  if (( n > 0 )) && [ "${!#}" != "$DISK" ]; then echo $(( n - 1 )) > "$T/busy"; return 1; fi
   if grep -qE " $DISK( |\$)" "$T/arrays"; then echo "wipefs: ${!#}: busy" >&2; return 1; fi
   drop pv "^${!#} "
 }
@@ -127,7 +130,7 @@ lvcreate()
 }
 vgchange() { called vgchange "$@" && drop open ' lvm$'; }
 vgs() { sed 's/^/  /' "$T/vg"; }
-lvs() { sed -n 's/ lvm$//p' "$T/open"; }
+lvs() { sed -n 's/ lvm$//p' "$T/open"; cat "$T/elsewhere"; }
 pvs()
 {
   case $* in
@@ -136,6 +139,17 @@ pvs()
   esac
 }
 lsblk()
+{
+  if [[ $2 == *,MOUNTPOINTS ]]; then
+    [ ! -e "$T/no_lsblk" ] || return 32
+    lsblk_types "$@" | while IFS=' ' read -r name type; do
+      echo "$name $type $(sed -n "s|^$name ||p" "$T/mounts")"
+    done
+  else
+    lsblk_types "$@"
+  fi
+}
+lsblk_types()
 {
   local dev=${!#} f
   if [[ $1 == -*s* ]]; then
@@ -149,6 +163,8 @@ lsblk()
     for f in "$DISK"[0-9]; do [ ! -e "$f" ] || echo "$f part"; done
     grep -E " $DISK( |\$)" "$T/arrays" | sed 's/ .*/ raid1/'
     cat "$T/open"
+  elif [ "$dev" == /dev/my-vg/home ]; then
+    echo "/dev/mapper/my--vg-home lvm"
   else
     echo "$dev lvm"
   fi
@@ -167,7 +183,7 @@ express_wait() { [[ $1 == /dev/* ]] || real_express_wait "$@"; }
 answer() { printf '%s\n' "$@" > "$T/answers"; }
 dlg()
 {
-  local kind='' title='' flags='' text ans
+  local kind='' title='' flags='' text ans file line
   while [ -z "$kind" ]; do
     case $1 in
       --msgbox|--yesno|--inputbox|--passwordbox|--menu) kind=${1#--} ;;
@@ -187,7 +203,10 @@ dlg()
   mv "$T/rest" "$T/answers"
   case $kind,$ans in
     *,-) return 1 ;;
-    yesno,*) return 0 ;;
+    yesno,*)
+      while IFS=' ' read -r file line; do echo "$line" >> "$T/$file"; done < "$T/late"
+      return 0
+      ;;
     inputbox,=) echo "$1" ;;
     *) echo "$ans" ;;
   esac
@@ -228,6 +247,12 @@ parted DISK --script mkpart primary fat32 1MB 512M
 parted DISK --script set 1 boot on
 parted DISK --script mkpart primary ext4 512M -1024M
 parted DISK --script mkpart primary linux-swap -1024M 100%'
+
+# also clears what a former use of the whole disk left at its end
+OLD_bios="wipefs -a DIR/sda
+$OLD_bios"
+OLD_uefi="wipefs -a DIR/sda
+$OLD_uefi"
 
 for FW in bios uefi; do
   if [ $FW == bios ]; then
@@ -485,15 +510,93 @@ touch "${DISK}1" "${DISK}5"
 start lvm; eq "old partitions" 0 $?
 eq "old partitions: cleared before the new table" "wipefs -a DIR/sda5
 wipefs -a DIR/sda1
-parted DISK --script mklabel gpt" "$(changes | head -n 3)"
+wipefs -a DIR/sda
+parted DISK --script mklabel gpt" "$(changes | head -n 4)"
 
 reset
 touch "${DISK}1" "${DISK}5"
-echo "wipefs -a ${DISK}5" > "$T/fail"
+echo "wipefs -a ${DISK}1" > "$T/fail"
 after_success
-start lvm; eq "old partition in use" 1 $?
-eq "old partition in use: the table is untouched" "" "$(grep ^parted "$T/calls")"
-eq "old partition in use: state" "$LOCKED" "$(state)"
+start lvm; eq "old partition can't be cleared" 1 $?
+eq "old partition can't be cleared: the table is untouched" "" "$(grep -E "^parted|^wipefs -a $DISK\$" "$T/calls")"
+eq "old partition can't be cleared: state" "$LOCKED" "$(state)"
+
+reset
+echo "wipefs -a $DISK" > "$T/fail"
+start lvm; eq "old signatures of the disk stay" 1 $?
+eq "old signatures of the disk stay: the table is untouched" "" "$(grep ^parted "$T/calls")"
+
+# ------------------------------------------------------------ a disk in use
+in_use()
+{ # WHAT FILE LINE MESSAGE: noticed at the start, or only after Yes
+  local before open
+  open=$(cat "$T/open")
+  echo "$3" >> "$T/$2"
+  after_success
+  PASSPHRASE='the old one' PASSPHRASE_KEYMAP=de
+  before=$(variables)
+  express_mkpart "$DISK"; eq "$1: status" 1 $?
+  eq "$1: variables" "$before" "$(variables)"
+  eq "$1: nothing done" "" "$(calls)"
+  eq "$1: only the message" "msgbox: $4" "$(cat "$T/shown")"
+  eq "$1: stays open" "$open" "$(cat "$T/open")"
+
+  grep -vxF -- "$3" "$T/$2" > "$T/new"
+  mv "$T/new" "$T/$2"
+  echo "$2 $3" > "$T/late"
+  : > "$T/shown"
+  PASSPHRASE= PASSPHRASE_KEYMAP=
+  start encrypted-lvm; eq "$1 after Yes: status" 1 $?
+  eq "$1 after Yes: nothing done" "" "$(changes)"
+  eq "$1 after Yes: PARTITIONS" 0 ${#PARTITIONS[@]}
+  eq "$1 after Yes: state" "$LOCKED" "$(state)"
+  eq "$1 after Yes: one message" "msgbox: Partitioning $DISK failed:" "$(grep ^msgbox "$T/shown")"
+  eq "$1 after Yes: message" "$4" "$(grep -xF -- "$4" "$T/shown")"
+  eq "$1 after Yes: stays open" "$open" "$(cat "$T/open")"
+}
+MOUNTED="$DISK can't be erased: %s is mounted on %s. Unmount it first."
+old_disk()
+{
+  reset
+  touch "${DISK}1" "${DISK}2" "${DISK}3"
+  printf '%s\n' '/dev/mapper/crypt7 crypt' '/dev/mapper/my--vg-root lvm' > "$T/open"
+  echo "${DISK}3 u1 my-vg" > "$T/pv"
+}
+while IFS='|' read -r what dev points name mnt; do
+  old_disk
+  dev=${dev/DISK/$DISK} name=${name/DISK/$DISK}
+  in_use "$what" mounts "$dev $points" "$(printf "$MOUNTED" "$name" "$mnt")"
+done << 'ROWS'
+old partition in use|DISK1|/mnt|DISK1|/mnt
+the disk itself mounted|DISK|/media|DISK|/media
+LUKS device mounted|/dev/mapper/crypt7|/home|/dev/mapper/crypt7|/home
+volume mounted|/dev/mapper/my--vg-root|/|/dev/my-vg/root|/
+two mount points|DISK2|/mnt\x0a/mnt/a\x20b|DISK2|/mnt/a b
+ROWS
+old_disk
+in_use "partition used as swap" mounts "${DISK}2 [SWAP]" \
+  "$DISK can't be erased: ${DISK}2 is used as swap. Turn it off first (swapoff ${DISK}2)."
+old_disk
+in_use "volume used as swap" mounts "/dev/mapper/my--vg-root [SWAP]" \
+  "$DISK can't be erased: /dev/my-vg/root is used as swap. Turn it off first (swapoff /dev/my-vg/root)."
+
+# the one that can be unmounted first
+old_disk
+printf '%s\n' "${DISK}1 /mnt" "${DISK}2 /mnt/boot" "${DISK}3 /mnt" > "$T/mounts"
+canceled "nested mounts"
+eq "nested mounts: message" "msgbox: $(printf "$MOUNTED" "${DISK}2" /mnt/boot)" "$(cat "$T/shown")"
+
+# its group can't be closed either
+old_disk
+echo /dev/my-vg/home > "$T/elsewhere"
+in_use "volume on another disk of the group" mounts "/dev/mapper/my--vg-home /home" \
+  "$(printf "$MOUNTED" /dev/my-vg/home /home)"
+
+old_disk
+: > "$T/no_lsblk"
+canceled "devices unknown"
+eq "devices unknown: message" "msgbox: The devices on $DISK could not be read. The full output is in $LOG." "$(cat "$T/shown")"
+rm "$T/no_lsblk"
 
 # ------------------------------------------------------------ RAID arrays
 NAMED="$DISK is used by RAID array md100. Stop it in a shell first (mdadm --stop /dev/md100)."
@@ -503,25 +606,17 @@ for LAYOUT in standard encrypted lvm encrypted-lvm; do
   start $LAYOUT; eq "$LAYOUT, old array comes back" 0 $?
   eq "$LAYOUT, old array comes back: stopped" 1 "$(grep -cx 'mdadm --stop /dev/md100' "$T/calls")"
 
-  # there before the run, on this disk only or not
-  for OTHER in '' ' /dev/sdb'; do
-    reset
-    touch "${DISK}1"
-    echo "/dev/md100 $DISK$OTHER" > "$T/arrays"
-    echo "/dev/mapper/crypt7 crypt" > "$T/open"
-    after_success
-    start $LAYOUT; eq "$LAYOUT, array of the user$OTHER" 1 $?
-    eq "$LAYOUT, array of the user$OTHER: nothing touched" "" "$(changes)"
-    eq "$LAYOUT, array of the user$OTHER: what is on it stays open" 1 "$(grep -c crypt7 "$T/open")"
-    eq "$LAYOUT, array of the user$OTHER: named" "$NAMED" "$(grep -xF "$NAMED" "$T/shown")"
-    eq "$LAYOUT, array of the user$OTHER: state" "$LOCKED" "$(state)"
-  done
-
   reset
   echo "/dev/md100 $DISK /dev/sdb" > "$T/old_md"
   start $LAYOUT; eq "$LAYOUT, old array with another disk" 1 $?
   eq "$LAYOUT, old array with another disk: not stopped" "" "$(grep ^mdadm "$T/calls")"
   eq "$LAYOUT, old array with another disk: named" "$NAMED" "$(grep -xF "$NAMED" "$T/shown")"
+done
+
+# there before the run, on this disk only or not
+for OTHER in '' ' /dev/sdb'; do
+  old_disk
+  in_use "array of the user$OTHER" arrays "/dev/md100 $DISK$OTHER" "$NAMED"
 done
 
 # another command fails while the old array is there: it is gone afterwards
