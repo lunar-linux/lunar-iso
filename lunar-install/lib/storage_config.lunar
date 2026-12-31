@@ -1,0 +1,239 @@
+#!/bin/bash
+#############################################################
+#                                                           #
+# portions Copyright 2001 by Kyle Sallee                    #
+# portions Copyright 2002 by Kagan Kongar                   #
+# portions Copyright 2002 by rodzilla                       #
+# portions Copyright 2003-2004 by tchan, kc8apf             #
+# portions Copyright 2004-2007 by Auke Kok                  #
+# portions Copyright 2008-2022 by Stefan Wold               #
+#                                                           #
+#############################################################
+#                                                           #
+# This file is released under the GPLv2                     #
+#                                                           #
+#############################################################
+
+# What the new system needs to find LVM, LUKS and RAID at boot. Nothing
+# records what the installer built: everything comes from the devices below
+# the selected ones (PARTITIONS), so it also holds for groups and LUKS devices
+# that existed before.
+
+# swap_problem - print the warning about unencrypted swap, or nothing
+swap_problem()
+{
+  local P DEV MNT FSYS CRYPT ANY_CRYPT='' PLAIN_SWAP='' FILE_MNT='' FILE_CRYPT=''
+
+  for P in "${PARTITIONS[@]}"; do
+    IFS=: read -r DEV MNT FSYS _ <<< "$P"
+    CRYPT=
+    if storage_stack "$DEV" 2> /dev/null | grep -q $'\tcrypt$'; then
+      CRYPT=1
+      ANY_CRYPT=1
+    fi
+    if [ "$FSYS" == "swap" ]; then
+      [ -n "$CRYPT" ] || PLAIN_SWAP=1
+    elif [[ $SWAPFILE == "${MNT%/}"/* ]] && (( ${#MNT} > ${#FILE_MNT} )); then
+      # the filesystem the swap file is on: the longest mount point wins
+      FILE_MNT=$MNT
+      FILE_CRYPT=$CRYPT
+    fi
+  done
+  if [ -n "$FILE_MNT" ] && [ -z "$FILE_CRYPT" ]; then
+    PLAIN_SWAP=1
+  fi
+
+  if [ -n "$PLAIN_SWAP" ] && [ -n "$ANY_CRYPT" ]; then
+    echo "Swap is not encrypted, so passwords and keys in memory can end up readable on disk. Continue?"
+  fi
+}
+
+
+# storage_trim STACK - true when every disk in STACK (what storage_stack
+# prints) supports TRIM. Not hdparm: it can't ask NVMe disks.
+storage_trim()
+{
+  local DISK MAX DISKS
+  DISKS=$(awk -F '\t' '$2 == "disk" { print $1 }' <<< "$1")
+  [ -n "$DISKS" ] || return 1
+  for DISK in $DISKS; do
+    MAX=$(lsblk -dnbo DISC-MAX "$DISK" | tr -d ' ')
+    (( ${MAX:-0} > 0 )) || return 1
+  done
+}
+
+
+# storage_write_config - write /etc/crypttab, /etc/mdadm.conf and the dracut
+# configuration of the target, and remove those an earlier attempt left that
+# are not needed now. Prints what went wrong, one line each, and returns 1
+# then: the rest is written all the same. A crypttab or mdadm.conf that isn't
+# the installer's own is kept as crypttab- or mdadm.conf-.
+storage_write_config()
+{
+  local P DEV MNT LINE STACK NAME UUID OPTS LV VISIBLE MD_UUIDS NAMES MORE VG STATUS TYPE
+  local USED='' VGS='' LUKS='' KEEP_CRYPTTAB='' KEEP_MDADM='' TABLE='' MODULES=''
+  local VOLUMES='' AUTO=" rd.auto=1" PROBLEMS=''
+  local CRYPTTAB=$TARGET/etc/crypttab MDADM_CONF=$TARGET/etc/mdadm.conf
+  local STORAGE_CONF=$TARGET/etc/dracut.conf.d/02-storage.conf
+  local RAID_CONF=$TARGET/etc/dracut.conf.d/02-raid.conf
+
+  # only lines as below: from an earlier attempt, not from the user or a package
+  if [ -s "$CRYPTTAB" ] &&
+      grep -qvE '^[^ ]+ UUID=[^ ]+ none luks(,discard)?(,x-initrd\.attach)?$' "$CRYPTTAB"; then
+    KEEP_CRYPTTAB=1
+  fi
+  # ours comes with 02-raid.conf and holds nothing but arrays
+  if [ -s "$MDADM_CONF" ] &&
+      { [ ! -e "$RAID_CONF" ] || grep -qvE '^(INACTIVE-)?ARRAY ' "$MDADM_CONF"; }; then
+    KEEP_MDADM=1
+  fi
+
+  # MNT<TAB>NAME<TAB>TYPE of every device in use
+  for P in "${PARTITIONS[@]}"; do
+    IFS=: read -r DEV MNT _ <<< "$P"
+    if STACK=$(storage_stack "$DEV"); then
+      for LINE in $(tr '\t' ' ' <<< "$STACK"); do
+        USED+="$MNT"$'\t'"${LINE% *}"$'\t'"${LINE##* }"$'\n'
+      done
+    else
+      PROBLEMS+="Can't find out what $DEV ($MNT) is on."$'\n'
+      # an array needs its configuration all the same
+      if [[ $DEV == /dev/md* ]]; then
+        USED+="$MNT"$'\t'"$DEV"$'\traid\n'
+      fi
+    fi
+  done
+
+  # A volume group needs all its disks at boot, also those without a selected
+  # volume on them: add what these are on, with an empty MNT. Such a disk can
+  # be on another group.
+  NAMES=$(cut -f2 <<< "$USED" | sort -u)
+  while [ -n "$NAMES" ]; do
+    MORE=
+    for NAME in $NAMES; do
+      VG=$(lvm_group_of "$NAME")
+      if [ -z "$VG" ] || [[ " $VGS " == *" $VG "* ]]; then
+        continue
+      fi
+      VGS+=" $VG"
+      # a missing disk is listed as [unknown]
+      for DEV in $(pvs --noheadings -o pv_name -S "vg_uuid=$VG" | tr -d ' ' | grep '^/dev/'); do
+        if STACK=$(storage_stack "$DEV"); then
+          USED+=$(sed $'s/^/\t/' <<< "$STACK")$'\n'
+          MORE+=$(cut -f1 <<< "$STACK")$'\n'
+        else
+          PROBLEMS+="Can't find out what $DEV, a disk of volume group $(lvm_group_of "$NAME" vg_name), is on."$'\n'
+        fi
+      done
+    done
+    NAMES=$MORE
+  done
+  if [ -z "$VGS" ] && grep -q $'\tlvm$' <<< "$USED"; then
+    PROBLEMS+="Can't find out which disks the volume groups in use have."$'\n'
+  fi
+
+  # crypttab. dracut copies the lines with x-initrd.attach into the initramfs,
+  # which must open what / and /usr are on; the rest is opened later. No
+  # rd.luks.uuid= in the dracut configuration for that: systemd's cryptsetup
+  # generator reads only the real /proc/cmdline, not what dracut stores in the
+  # initramfs. The UUID is that of the LUKS header, not of the filesystem.
+  for NAME in $(awk -F '\t' '$3 == "crypt" { print $2 }' <<< "$USED" | sort -u | sort -V); do
+    STATUS=$(cryptsetup status "${NAME##*/}")
+    TYPE=$(awk '$1 == "type:" { print $2 }' <<< "$STATUS")
+    # the integrity layer below LUKS is a crypt device of its own
+    if [ -n "$TYPE" ] && [[ $TYPE != LUKS* ]]; then
+      continue
+    fi
+    LUKS=1
+    DEV=$(awk '$1 == "device:" { print $2 }' <<< "$STATUS")
+    UUID=
+    [ -z "$DEV" ] || UUID=$(cryptsetup luksUUID "$DEV")
+    if [ -z "$UUID" ]; then
+      PROBLEMS+="Can't read the LUKS UUID of ${DEV:-the device below $NAME}, so ${NAME##*/} is missing in /etc/crypttab."$'\n'
+      continue
+    fi
+    OPTS=luks
+    # with an integrity layer cryptsetup refuses to open it with discard
+    if ! grep -q '^ *integrity:' <<< "$STATUS" && storage_trim "$(storage_stack "$NAME")"; then
+      OPTS+=",discard"
+    fi
+    if awk -F '\t' -v name="$NAME" '($1 == "/" || $1 == "/usr") && $2 == name { found = 1 }
+        END { exit !found }' <<< "$USED"; then
+      OPTS+=",x-initrd.attach"
+    fi
+    TABLE+="${NAME##*/} UUID=$UUID none $OPTS"$'\n'
+  done
+  if [ -n "$TABLE" ]; then
+    { [ -z "$KEEP_CRYPTTAB" ] || cp -p "$CRYPTTAB" "$CRYPTTAB-"; } &&
+      printf %s "$TABLE" > "$CRYPTTAB" || PROBLEMS+="Can't write /etc/crypttab."$'\n'
+  elif [ -s "$CRYPTTAB" ] && [ -z "$KEEP_CRYPTTAB" ]; then
+    rm -f "$CRYPTTAB"
+  fi
+
+  # dracut: modules for all that is in use, as it can't see that itself in the
+  # chroot, and the volumes the initramfs must activate
+  [ -z "$LUKS" ] || MODULES=" crypt systemd-cryptsetup"
+  if grep -q $'\tlvm$' <<< "$USED"; then
+    MODULES+=" lvm"
+    # the parts of mirrored and thin volumes are in the stacks too, but have
+    # no device node dracut could wait for: LVM lists them without a path
+    VISIBLE=$(lvs --noheadings -o lv_path | tr -d ' ')
+    for LV in $(for MNT in / /usr; do
+        awk -F '\t' -v mnt="$MNT" '$1 == mnt && $3 == "lvm" { print $2 }' <<< "$USED"
+      done | awk '!seen[$0]++'); do
+      if [ -z "$VISIBLE" ] || grep -qxF -- "$LV" <<< "$VISIBLE"; then
+        VOLUMES+=" rd.lvm.lv=${LV#/dev/}"
+      fi
+    done
+  fi
+  if [ -n "$MODULES" ]; then
+    {
+      echo "# Find the LVM volumes and encrypted devices of this system."
+      echo "# --  AUTO-GENERATED FILE DO NOT MODIFY --"
+      echo "add_dracutmodules+=\"$MODULES \""
+      [ -z "$VOLUMES" ] || echo "kernel_cmdline+=\"$VOLUMES \""
+    } > "$STORAGE_CONF" || PROBLEMS+="Can't write /etc/dracut.conf.d/02-storage.conf."$'\n'
+    # with rd.auto dracut opens every LUKS device it finds, also those of
+    # other systems. Not rd.luks=0 instead: that also removes dracut's
+    # unlimited device timeout, which a degraded array needs
+    AUTO=
+  else
+    rm -f "$STORAGE_CONF"
+  fi
+
+  # Tell dracut to auto enable md devices, when one of the selected
+  # partitions (step M) or a disk of their volume groups is on an md device;
+  # arrays that merely exist on other disks don't count. A volume group can
+  # have a name that starts with md
+  if awk -F '\t' '$3 != "lvm" && $2 ~ "^/dev/md" { found = 1 } END { exit !found }' <<< "$USED" &&
+      grep -Eqs '^md[0-9]+' "${MDSTAT:-/proc/mdstat}"; then
+    { [ -z "$KEEP_MDADM" ] || cp -p "$MDADM_CONF" "$MDADM_CONF-"; } &&
+      mdadm --detail --scan > "$MDADM_CONF" || PROBLEMS+="Can't write the RAID arrays to /etc/mdadm.conf."$'\n'
+    # rd.md.uuid for each array: the initramfs then waits for them
+    # and, when a member is missing, starts them degraded once the
+    # wait times out. dracut adds these itself (hostonly_cmdline),
+    # but not when it runs in a chroot, as here; without them a
+    # degraded root array is never started (root=/dev/md0 from
+    # grub exists while the array is still inactive)
+    MD_UUIDS=$(sed -n 's/.* UUID=\([0-9a-f:]*\).*/rd.md.uuid=\1/p' "$MDADM_CONF" | xargs)
+    [ -n "$MD_UUIDS" ] || PROBLEMS+="Can't read the UUIDs of the RAID arrays."$'\n'
+    cat <<EOF> "$RAID_CONF" || PROBLEMS+="Can't write /etc/dracut.conf.d/02-raid.conf."$'\n'
+# Enable software raid automatically using dracut.
+# --  AUTO-GENERATED FILE DO NOT MODIFY --
+kernel_cmdline+="$AUTO $MD_UUIDS "
+mdadmconf="yes"
+# mdadm doesn't load the md driver itself: without it udev can't assemble
+# the arrays and the initramfs waits for the root device forever
+force_drivers+=" md_mod "
+EOF
+  elif [ -e "$RAID_CONF" ]; then
+    # from an earlier attempt, and the arrays in mdadm.conf with it
+    rm -f "$RAID_CONF"
+    if grep -qs '^ARRAY' "$MDADM_CONF"; then
+      { [ -z "$KEEP_MDADM" ] || cp -p "$MDADM_CONF" "$MDADM_CONF-"; } && rm -f "$MDADM_CONF"
+    fi
+  fi
+
+  printf %s "$PROBLEMS"
+  [ -z "$PROBLEMS" ]
+}
