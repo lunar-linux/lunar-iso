@@ -194,7 +194,11 @@ luks_list_devices()
 luks_encrypt()
 { # DEV
   local TYPE ARTICLE=a QUESTION OUTPUT STATUS
-  TYPE=$(storage_content "$1" 2> /dev/null)
+  TYPE=$(blkid -p -s TYPE -o value "$1" 2> /dev/null)
+  # a leftover signature must not hide LUKS that opens, nor the other way round
+  if [ "$TYPE" != "crypto_LUKS" ] || ! cryptsetup isLuks "$1" 2> /dev/null; then
+    TYPE=$(storage_content "$1" 2> /dev/null)
+  fi
   case $TYPE in
     "")
       QUESTION="Encrypting erases everything on $1. Continue?"

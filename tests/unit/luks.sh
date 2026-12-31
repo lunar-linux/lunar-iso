@@ -174,6 +174,7 @@ cryptsetup()
       called cryptsetup "$@"
       command awk -v n="/dev/mapper/$2" '$2 == n { print "  device:  " $1 }' "$T/tree" ;;
     erase) called cryptsetup "$@" ;;
+    isLuks) [ ! -e "$T/damaged" ] && command grep -qxF "$(node_of "$dev") crypto_LUKS" "$T/blkid" ;;
     *) return 9 ;;
   esac
 }
@@ -584,7 +585,9 @@ while IFS= read -r -u 3 text; do
   [ -z "${text// /}" ] || no_secret "special unlock [$text]" "$text"
 done 3< "$T/special"
 
-# content that blkid doesn't name, or only as LUKS; "locked" is still up to blkid
+# content that blkid doesn't name, or as LUKS that is only a leftover and no
+# longer opens; "locked" is still up to blkid
+: > "$T/damaged"
 for CASE in ':vfat ext4:vfat filesystem' 'crypto_LUKS:crypto_LUKS ext4:ext4 filesystem'; do
   IFS=: read -r TYPE SIGNATURES WHAT <<< "$CASE"
   one_disk "$TYPE"
@@ -596,6 +599,14 @@ for CASE in ':vfat ext4:vfat filesystem' 'crypto_LUKS:crypto_LUKS ext4:ext4 file
     "$(command grep yesno "$T/dialogs")"
   eq "signatures $SIGNATURES: nothing changed" "" "$(changes)"
 done
+rm -f "$T/damaged"
+# LUKS that opens, with a leftover of an old filesystem
+one_disk crypto_LUKS
+printf 'crypto_LUKS\next4\n' > "$T/signatures"
+script /dev/sda1 Encrypt no cancel
+luks_setup
+eq "LUKS with a leftover signature" 'yesno: /dev/sda1 is encrypted. Encrypting it again erases everything on it. Continue? '"$FORGET" \
+  "$(command grep yesno "$T/dialogs")"
 rm -f "$T/signatures"
 
 # ----------------------------------------------------------- open devices
@@ -665,6 +676,14 @@ opened
 echo '/dev/mapper/crypt0 /dev/md0 raid1' >> "$T/tree"
 RAIDARRAYS=( md0:1:/dev/mapper/crypt0: )
 refused "started array" 'crypt0 is used by RAID array md0, which is started. Stop it in a shell first (mdadm --stop /dev/md0).'
+opened
+printf '%s\n' '/dev/mapper/crypt0 /dev/md0 raid1' '/dev/md0 /dev/md0p1 part' >> "$T/tree"
+RAIDARRAYS=( md1:1:/dev/sda2: md0:1:/dev/mapper/crypt0: )
+refused "started array with a partition, after another array" 'crypt0 is used by RAID array md0, which is started. Stop it in a shell first (mdadm --stop /dev/md0).'
+opened
+echo '/dev/mapper/crypt0 /dev/md10 raid1' >> "$T/tree"
+RAIDARRAYS=( md1:1:/dev/mapper/crypt0: )
+refused "md10 is started, not md1" 'crypt0 is used by RAID array md1. Remove it there first.'
 opened
 RAIDARRAYS=( md0:1:/dev/mapper/crypt00: md1:1:: )
 script /dev/sda1 Close cancel
