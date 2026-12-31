@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+# Real lsblk, limited to the test's loop devices, which show as type "disk".
+import os, re, subprocess, sys
+
+TAKES_ARG = set('oeIxEwQ')
+LONG_ARG = {'--output', '--exclude', '--include', '--sort', '--dedup', '--width', '--filter'}
+
+disks = []
+try:
+    disks = open(os.path.join(os.environ['ACC_T'], 'disks')).read().split()
+except (KeyError, FileNotFoundError):
+    pass
+
+
+def ours(dev):
+    """is dev one of the test's disks or stacked on one"""
+    try:
+        # /dev/mapper nodes are no symlinks without udev: ask sysfs by number
+        r = os.stat(dev).st_rdev
+        name = os.path.basename(os.path.realpath(
+            '/sys/dev/block/%d:%d' % (os.major(r), os.minor(r))))
+    except OSError:
+        return False
+    seen = [name]
+    names = {os.path.basename(d) for d in disks}
+    while seen:
+        n = seen.pop()
+        if n in names or re.sub(r'(?<=\d)p\d+$', '', n) in names:
+            return True
+        try:
+            seen += os.listdir('/sys/class/block/%s/slaves' % n)
+        except OSError:
+            pass
+    return False
+
+
+args, operands, skip = sys.argv[1:], [], False
+for a in args:
+    if skip:
+        skip = False
+    elif a.startswith('--'):
+        skip = a in LONG_ARG
+    elif a.startswith('-') and len(a) > 1:
+        for i, c in enumerate(a[1:], 1):
+            if c in TAKES_ARG:
+                skip = i == len(a) - 1
+                break
+    else:
+        operands.append(a)
+if any(os.path.exists(d) and not ours(d) for d in operands):
+    sys.stderr.write('lsblk: not a block device\n')
+    sys.exit(32)
+if not operands:
+    if not disks:
+        sys.exit(0)
+    args = args + disks
+p = subprocess.run(['/usr/bin/lsblk'] + args, capture_output=True, text=True)
+sys.stdout.write(re.sub(r'(?<![\w/.\-])loop(?![\w.\-])', 'disk', p.stdout))
+sys.stderr.write(p.stderr)
+sys.exit(p.returncode)

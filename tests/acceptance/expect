@@ -1,0 +1,26 @@
+#!/usr/bin/env python3
+# expect KIND [options]: append one expected dialog to $ACC_T/script.
+#   KIND: msg (a message, as its own msgbox or within the next question's
+#         text), msgbox, yesno, input, password, menu, checklist, select
+#   --title X    the title is X            --text X   title+text contain X
+#   --has TAG    the list offers TAG       --answer A yes|no|default|cancel|
+#                                          a menu tag or typed text
+#   --pick TAG   tick TAG (checklist)      --optional may not appear
+#   --group G    the entries of one group may come in any order
+import json, os, sys
+
+T = os.environ['ACC_T']
+e = {'kind': sys.argv[1], 'text': [], 'has': [], 'pick': []}
+a = sys.argv[2:]
+while a:
+    o = a.pop(0)
+    if o == '--optional':
+        e['optional'] = True
+        continue
+    v = a.pop(0)
+    if o in ('--text', '--has', '--pick'):
+        e[o[2:]].append(v)
+    else:
+        e[o[2:]] = v
+with open(os.path.join(T, 'script'), 'a') as f:
+    f.write(json.dumps(e) + '\n')

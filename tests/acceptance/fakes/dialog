@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+# Fake dialog: logs every call to $T/dialog.log (JSON lines) and answers from
+# $T/script (written with "expect", see ../expect). A question the script does
+# not expect fails the test.
+import json, os, signal, subprocess, sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+from dialoglib import T, norm, load, save_state, read_state
+
+WITH_ARG = {'--backtitle', '--title', '--cancel-label', '--ok-label', '--default-item',
+            '--extra-label', '--aspect', '--yes-label', '--no-label', '--output-fd',
+            '--column-separator', '--default-button', '--max-input', '--timeout',
+            '--sleep', '--help-label', '--exit-label', '--separator',
+            '--output-separator', '--hfile', '--hline'}
+BOXES = {'--msgbox': 'msgbox', '--yesno': 'yesno', '--inputbox': 'input',
+         '--passwordbox': 'password', '--menu': 'menu', '--checklist': 'checklist',
+         '--radiolist': 'radiolist', '--infobox': 'infobox', '--gauge': 'gauge',
+         '--textbox': 'textbox'}
+
+
+def parse(argv):
+    d = {'argv': argv, 'title': '', 'items': [], 'init': '', 'text': '', 'kind': '?'}
+    flags = {}
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in BOXES:
+            d['kind'] = BOXES[a]
+            break
+        if a in WITH_ARG:
+            flags[a[2:]] = argv[i + 1] if i + 1 < len(argv) else ''
+            i += 2
+            continue
+        flags[a.lstrip('-')] = True
+        i += 1
+    rest = argv[i + 1:]
+    if rest and rest[0] == '--':
+        rest = rest[1:]
+    d['text'] = rest[0] if rest else ''
+    d['title'] = flags.get('title', '') if isinstance(flags.get('title', ''), str) else ''
+    d['default_item'] = flags.get('default-item')
+    d['cancel_label'] = flags.get('cancel-label')
+    for f in ('defaultno', 'insecure', 'nocancel', 'no-cancel', 'item-help',
+              'separate-output', 'stdout'):
+        d[f.replace('-', '_')] = bool(flags.get(f))
+    d['nocancel'] = d['nocancel'] or d['no_cancel']
+    d['output_fd'] = flags.get('output-fd')
+    k = d['kind']
+    if k in ('input', 'password'):
+        d['init'] = rest[3] if len(rest) > 3 else ''
+    if k in ('menu', 'checklist', 'radiolist'):
+        body = rest[4:]
+        n = (2 if k == 'menu' else 3) + (1 if d['item_help'] else 0)
+        d['items'] = [body[j:j + n] for j in range(0, len(body), n)]
+    return d
+
+
+def dm_names():
+    try:
+        out = subprocess.run(['dmsetup', 'ls'], capture_output=True, text=True, timeout=10).stdout
+    except Exception:
+        return []
+    return sorted(l.split()[0] for l in out.splitlines() if l and not l.startswith('No devices'))
+
+
+def kinds(k):
+    return {'select': ('menu', 'checklist', 'radiolist')}.get(k, (k,))
+
+
+def text_ok(e, d):
+    hay = norm(d['title'] + ' ' + d['text'])
+    return all(norm(t) in hay for t in e.get('text', []))
+
+
+def matches(e, d):
+    if d['kind'] not in kinds(e['kind']):
+        return False
+    if e.get('title') is not None and norm(e['title']) != norm(d['title']):
+        return False
+    tags = [it[0] for it in d['items']]
+    if any(t not in tags for t in e.get('has', [])):
+        return False
+    return text_ok(e, d)
+
+
+def find(script, done, d):
+    """index of the entry answering d, or None; marks skipped entries done"""
+    i = 0
+    while i < len(script):
+        e = script[i]
+        if i in done:
+            i += 1
+            continue
+        if e['kind'] == 'msg':
+            # a message: its own box, or part of the next question's text
+            if d['kind'] == 'msgbox':
+                if text_ok(e, d):
+                    return i
+                return None
+            if text_ok(e, d):
+                done.add(i)
+                i += 1
+                continue
+            return None
+        if e.get('group'):
+            members = [j for j in range(len(script))
+                       if j not in done and script[j].get('group') == e['group']]
+            for j in members:
+                if matches(script[j], d):
+                    return j
+            if all(script[j].get('optional') for j in members):
+                done.update(members)
+                continue
+            return None
+        if matches(e, d):
+            return i
+        if e.get('optional'):
+            done.add(i)
+            i += 1
+            continue
+        return None
+    return None
+
+
+def unexpected(state, d, why):
+    state['unexpected'].append('%s: %s box, title=%r, text=%r, tags=%r' % (
+        why, d['kind'], d['title'], norm(d['text'])[:400], [i[0] for i in d['items']]))
+    save_state(state)
+    if len(state['unexpected']) >= 3:
+        # the code under test keeps asking: stop the test
+        os.killpg(os.getpgrp(), signal.SIGTERM)
+    sys.exit(255)
+
+
+def main():
+    d = parse(sys.argv[1:])
+    d['dm'] = dm_names()
+    rc, out = 0, None
+    state = read_state()
+    if d['kind'] in ('infobox', 'gauge', 'textbox'):
+        if d['kind'] == 'gauge':
+            sys.stdin.buffer.read()
+        log(d, rc, out)
+        return 0
+    script = load()
+    done = set(state['done'])
+    i = find(script, done, d)
+    state['done'] = sorted(done)
+    if i is None:
+        log(d, 255, None)
+        unexpected(state, d, 'unexpected question')
+    e = script[i]
+    ans = e.get('answer')
+    k = d['kind']
+    tags = [it[0] for it in d['items']]
+    if ans == 'cancel':
+        rc = 1
+        if d['nocancel'] and k != 'menu':
+            log(d, rc, out)
+            unexpected(state, d, 'Cancel is not offered (--nocancel)')
+    elif k == 'msgbox':
+        rc = 0
+    elif k == 'yesno':
+        rc = {'yes': 0, 'no': 1, 'default': 1 if d['defaultno'] else 0}[ans or 'default']
+    elif k in ('input', 'password'):
+        out = d['init'] if ans is None else ans
+    elif k == 'menu':
+        if ans is None:
+            ans = d['default_item'] if d['default_item'] in tags else (tags[0] if tags else '')
+        if ans not in tags:
+            # "a|b": either name of the same entry
+            ans = next((a for a in ans.split('|') if a in tags), ans)
+        if ans not in tags:
+            log(d, 255, None)
+            unexpected(state, d, 'the menu does not offer %r' % ans)
+        out = ans
+    else:
+        picks = e.get('pick', [])
+        missing = [p for p in picks if p not in tags]
+        if missing:
+            log(d, 255, None)
+            unexpected(state, d, 'the list does not offer %r' % missing)
+        sel = [t for t in tags if t in picks]
+        if d['separate_output']:
+            out = ''.join(t + '\n' for t in sel)
+        else:
+            out = ' '.join('"%s"' % t if ' ' in t else t for t in sel)
+    done.add(i)
+    state['done'] = sorted(done)
+    save_state(state)
+    log(d, rc, out)
+    if out is not None:
+        if d['output_fd']:
+            os.write(int(d['output_fd']), out.encode())
+        elif d['stdout']:
+            sys.stdout.write(out)
+        else:
+            sys.stderr.write(out)
+    return rc
+
+
+def log(d, rc, out):
+    d = dict(d, rc=rc, out=out)
+    with open(os.path.join(T, 'dialog.log'), 'a') as f:
+        f.write(json.dumps(d) + '\n')
+
+
+sys.exit(main())

@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+# Questions about what the fake dialog was asked.
+#   dlog count TEXT         occurrences of TEXT in all titles and texts
+#   dlog n [KIND] [TEXT]    number of boxes of KIND containing TEXT
+#   dlog get FIELD KIND TEXT [N]  FIELD of the N-th (default last) such box
+#                           (FIELD: title text ntext init default_item defaultno
+#                           insecure cancel_label tags items dm)
+#   dlog withtag TAG FIELD   FIELD of the last list offering TAG
+#   dlog done               fail unless everything expected was asked and
+#                           nothing else
+#   dlog dump
+import json, os, re, sys
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from dialoglib import norm, load, read_state, log_entries
+
+
+def pick(kind, text):
+    return [d for d in log_entries()
+            if (kind in ('', 'any') or d['kind'] == kind)
+            and norm(text) in norm(d['title'] + ' ' + d['text'])]
+
+
+def strip(s):
+    return norm(re.sub(r'\\Z.', '', s))
+
+
+def show(d, field):
+    if field == 'ntext':
+        print(norm(d['text']))
+    elif field == 'tags':
+        print('\n'.join(i[0] for i in d['items']))
+    elif field == 'items':
+        for i in d['items']:
+            print(i[0] + '\t' + strip(i[1]))
+    elif field == 'dm':
+        print('\n'.join(d['dm']))
+    else:
+        v = d.get(field)
+        print(int(v) if isinstance(v, bool) else ('' if v is None else v))
+
+
+cmd, a = sys.argv[1], sys.argv[2:]
+if cmd == 'count':
+    print(sum(norm(d['title'] + ' ' + d['text']).count(norm(a[0])) for d in log_entries()))
+elif cmd == 'n':
+    a += ['', ''][len(a):]
+    print(len(pick(a[0], a[1])))
+elif cmd == 'get':
+    field, kind, text = a[:3]
+    found = pick(kind, text)
+    if not found:
+        sys.exit('no %s box containing %r' % (kind, text))
+    show(found[int(a[3]) if len(a) > 3 else -1], field)
+elif cmd == 'withtag':
+    found = [d for d in log_entries() if a[0] in [i[0] for i in d['items']]]
+    if not found:
+        sys.exit('no list offering %r' % a[0])
+    show(found[-1], a[1])
+elif cmd == 'done':
+    st = read_state()
+    if st['unexpected']:
+        sys.exit(st['unexpected'][0])
+    left = [e for i, e in enumerate(load()) if i not in st['done'] and not e.get('optional')]
+    if left:
+        e = left[0]
+        sys.exit('never asked: %s %s' % (e['kind'], {k: v for k, v in e.items()
+                                                    if k != 'kind' and v}))
+elif cmd == 'dump':
+    for d in log_entries():
+        print(d['kind'], repr(d['title']), repr(norm(d['text'])[:200]),
+              [i[0] for i in d['items']], d['rc'], repr(d['out']))

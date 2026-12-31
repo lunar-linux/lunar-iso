@@ -1,0 +1,8 @@
+#!/bin/bash
+echo "localectl $*" >> "$ACC_T/localectl.log"
+for a in "$@"; do
+  if [ "$a" = list-keymaps ]; then
+    printf '%s\n' de defkeymap sv-latin1 us
+  fi
+done
+exit 0

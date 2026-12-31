@@ -1,0 +1,12 @@
+#!/bin/bash
+# changes nothing; records what was open when it started
+{
+  echo "cfdisk $*"
+  echo "dm: $(dmsetup ls 2> /dev/null | awk '!/^No devices/ { print $1 }' | sort | tr '\n' ' ')"
+  for d in "$@"; do
+    [ -b "$d" ] || continue
+    n=$(basename "$d")
+    echo "holders: $(ls /sys/class/block/$n/holders /sys/class/block/${n}p*/holders 2> /dev/null | grep -E '^(dm-|md)' | tr '\n' ' ')"
+  done
+} >> "$ACC_T/cfdisk.log"
+exit 0

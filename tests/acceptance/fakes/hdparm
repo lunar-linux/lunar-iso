@@ -1,0 +1,20 @@
+#!/bin/bash
+# "hdparm -I DEV": TRIM support of the test's disks (and their partitions,
+# as the real one). Like the real one it fails on dm and md devices.
+dev=${!#}
+name=$(basename "$(readlink -f "$dev")")
+disk=$(echo "$name" | sed -E 's/^(loop[0-9]+)p[0-9]+$/\1/')
+if [ ! -f "$ACC_T/trim/$disk" ]; then
+  echo " HDIO_DRIVE_CMD(identify) failed: Inappropriate ioctl for device" >&2
+  exit 5
+fi
+echo
+echo "$dev:"
+echo
+echo "ATA device, with non-removable media"
+echo "Commands/features:"
+echo "	Enabled	Supported:"
+if [ "$(cat "$ACC_T/trim/$disk")" = 1 ]; then
+  echo "	   *	Data Set Management TRIM supported (limit 8 blocks)"
+fi
+exit 0
