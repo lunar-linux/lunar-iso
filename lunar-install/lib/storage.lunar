@@ -286,6 +286,15 @@ storage_names_on()
 }
 
 
+# true when the kernel can TRIM DEV, a disk or partition
+storage_disk_trim()
+{ # DEV
+  local MAX
+  MAX=$(lsblk -dnbo DISC-MAX "$1" | tr -d ' ')
+  (( ${MAX:-0} > 0 ))
+}
+
+
 # What is mounted or used as swap in LIST, the lines of
 # "lsblk -rnpo NAME,TYPE,MOUNTPOINTS", as a message; nothing when nothing is.
 storage_in_use()

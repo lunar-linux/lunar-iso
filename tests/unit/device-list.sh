@@ -80,6 +80,11 @@ lsblk()
 { # -FLAGS COLUMNS [DEV]
   local dir=up dev
   called lsblk "$@"
+  if [ "$1 $2" == "-dnbo DISC-MAX" ]; then
+    # also of a partition
+    if grep -qx "$(echo "$3" | sed -E 's/(n[0-9]+)p[0-9]+$/\1/')" "$T/trim"; then echo "  2199023255040"; else echo "              0"; fi
+    return
+  fi
   [[ $1 != *s* ]] || dir=down
   if [ -n "$3" ]; then
     dev=$(node_of "$3")
@@ -437,6 +442,63 @@ ROWS
 : > "$T/calls"
 determine_mount_opts /dev/sda1 ext4 > /dev/null
 eq "a partition itself is asked" 'hdparm -I /dev/sda1' "$(grep hdparm "$T/calls")"
+
+# NVMe: hdparm can't ask it, so the kernel is. nvme0n1: p1 plain, p2 LUKS with
+# LVM, p3 half of a volume group with sda1, p4 half of one with nvme1n1, p5
+# RAID. sda has a partition of its own.
+cat > "$T/tree" << 'TREE'
+- /dev/nvme0n1 disk
+/dev/nvme0n1 /dev/nvme0n1p1 part
+/dev/nvme0n1 /dev/nvme0n1p2 part
+/dev/nvme0n1p2 /dev/mapper/crypt0 crypt
+/dev/mapper/crypt0 /dev/mapper/lunar-root lvm
+/dev/nvme0n1 /dev/nvme0n1p3 part
+/dev/nvme0n1p3 /dev/mapper/mix-sata lvm
+/dev/nvme0n1 /dev/nvme0n1p4 part
+/dev/nvme0n1p4 /dev/mapper/mix-nvme lvm
+/dev/nvme0n1 /dev/nvme0n1p5 part
+/dev/nvme0n1p5 /dev/md0 raid1
+/dev/md0 /dev/mapper/crypt1 crypt
+- /dev/nvme1n1 disk
+/dev/nvme1n1 /dev/mapper/mix-nvme lvm
+- /dev/sda disk
+/dev/sda /dev/sda1 part
+/dev/sda1 /dev/mapper/mix-sata lvm
+/dev/sda /dev/sda2 part
+- /dev/vda disk
+TREE
+while IFS=' ' read -r trim dev fs want; do
+  echo "$trim" | tr , '\n' > "$T/trim"
+  : > "$T/calls"
+  eq "NVMe, TRIM on $trim: $dev, $fs" "$want" "$(determine_mount_opts "$dev" "$fs" 2> /dev/null)"
+  eq "NVMe, TRIM on $trim: $dev, hdparm" "" "$(grep 'hdparm.*nvme' "$T/calls")"
+  eq "NVMe, TRIM on $trim: $dev, lsblk" "" "$(grep 'DISC-MAX.*/dev/[^n]' "$T/calls")"
+done << ROWS
+/dev/nvme0n1 /dev/nvme0n1p1 ext4 $TRIM
+/dev/nvme0n1 /dev/nvme0n1p1 vfat defaults,noatime
+/dev/nvme0n1 /dev/nvme0n1p1 swap defaults,discard
+/dev/nvme0n1 /dev/nvme0n1 ext4 $TRIM
+none /dev/nvme0n1p1 ext4 defaults
+none /dev/nvme0n1p1 swap defaults
+/dev/nvme1n1 /dev/nvme0n1p1 ext4 defaults
+/dev/nvme0n1 /dev/nvme0n1p9 ext4 $TRIM
+/dev/nvme0n1 /dev/mapper/crypt0 btrfs $TRIM
+/dev/nvme0n1 /dev/lunar/root ext4 $TRIM
+/dev/nvme0n1 /dev/lunar/root swap defaults,discard
+none /dev/lunar/root ext4 defaults
+/dev/nvme0n1,/dev/sda /dev/mix/sata xfs $TRIM
+/dev/nvme0n1 /dev/mix/sata xfs defaults
+/dev/sda /dev/mix/sata xfs defaults
+/dev/nvme0n1,/dev/nvme1n1 /dev/mix/nvme ext4 $TRIM
+/dev/nvme0n1 /dev/mix/nvme ext4 defaults
+/dev/nvme1n1 /dev/mix/nvme ext4 defaults
+/dev/nvme0n1 /dev/md0 ext4 defaults
+/dev/nvme0n1 /dev/mapper/crypt1 ext4 $TRIM
+/dev/sda /dev/sda2 ext4 $TRIM
+/dev/nvme0n1 /dev/sda2 ext4 defaults
+/dev/vda /dev/vda ext4 defaults
+ROWS
+
 # LUKS on something that is no disk
 printf '%s\n' '- /dev/loop0 loop' '/dev/loop0 /dev/mapper/crypt0 crypt' > "$T/tree"
 eq "no disk below" defaults "$(determine_mount_opts /dev/mapper/crypt0 ext4 2> /dev/null)"

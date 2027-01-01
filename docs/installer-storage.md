@@ -252,5 +252,8 @@ data there is and sometimes which filesystem.
 To turn it off, remove `discard` from `/etc/crypttab` and rebuild the
 initramfs, which has its own copy of the `x-initrd.attach` lines.
 
-The `discard` mount option in fstab is chosen separately, from what `hdparm`
-reports. It is not set for NVMe disks.
+Filesystems and swap get the `discard` option in fstab by the same rule:
+every disk below must support TRIM. For NVMe disks the kernel is asked, as
+for crypttab; for all other disks `hdparm` is, which can't tell for virtio
+disks or for a filesystem directly on a RAID array. These get no `discard`
+in fstab.

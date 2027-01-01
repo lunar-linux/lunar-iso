@@ -150,7 +150,12 @@ supports_trim()
       ;;
   esac
   for DISC in $DISCS; do
-    hdparm -I $DISC | grep -q TRIM || return 1
+    if [[ $DISC == /dev/nvme* ]]; then
+      # hdparm can't ask these
+      storage_disk_trim $DISC 2> /dev/null || return 1
+    else
+      hdparm -I $DISC | grep -q TRIM || return 1
+    fi
   done
 }
 
