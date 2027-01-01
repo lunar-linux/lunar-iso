@@ -38,7 +38,8 @@ t_expect msgbox --text "${A}p1 is open as /dev/mapper/crypt1."
 t_e_y cancel
 luks_setup
 t_dialogs_done
-t_eq "message" "${A}p1 is open as /dev/mapper/crypt1. $TWICE" \
+# its root can't be activated: the name is taken
+t_eq "message" "${A}p1 is open as /dev/mapper/crypt1. Not all volumes of volume group lunar could be activated. $TWICE" \
   "$(t_dlog get ntext msgbox 'is open as')"
 t_new_dialogs
 

@@ -19,7 +19,7 @@ DISK=$T/sda
 GB=1073741824
 PW=' lunar 123 '
 
-for lib in dialogs storage filesystems luks lvm target express_mkpart; do
+for lib in dialogs storage filesystems luks lvm target partitions express_mkpart; do
   . "$HERE/../../lunar-install/lib/$lib.lunar" || exit 1
 done
 

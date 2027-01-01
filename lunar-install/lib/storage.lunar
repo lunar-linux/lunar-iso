@@ -18,6 +18,19 @@
 # Storage functions without dialogs, for LVM and LUKS. What the commands
 # print goes to stderr, so a caller can log it and show why something failed.
 
+# the dialog for a command of these that failed
+storage_failed()
+{ # WHAT OUTPUT [NOTE]
+  $DIALOG --cr-wrap --msgbox "$1 failed:
+
+$(tail -n 8 <<< "$2")
+
+The full output is in $LOG.${3:+
+
+$3}" 0 0
+}
+
+
 uefi_boot()
 {
   [ -d "${EFI_FIRMWARE_DIR:-/sys/firmware/efi}" ]

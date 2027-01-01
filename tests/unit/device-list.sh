@@ -512,23 +512,13 @@ $T/link-lv /dev/my-vg/my-lv
 /dev/md0 /dev/md0
 /dev/sda2 /dev/sda2
 /dev/odd /dev/odd"
-typed_model
-LISTED=" $(listed)"
 while IFS=' ' read -r NAME WANT; do
-  # not in a subshell: it would hide what is added
   for MENU in menu_get_partition menu_select_device; do
     typed_model
     answer New "$NAME"
     $MENU > "$T/result"
     eq "$MENU, $NAME" "$WANT" "$(cat "$T/result")"
     eq "$MENU, $NAME: no message" "" "$(cat "$T/shown")"
-    typed_model
-    answer "$NAME"
-    menu_new_device > /dev/null
-    case $LISTED in
-      *" $WANT:"*) eq "$NAME: not added again" "$LISTED" " $(listed)" ;;
-      *) eq "$NAME: added" "$LISTED $WANT:other" " $(listed)" ;;
-    esac
   done
 done <<< "$NAMES"
 for MENU in menu_get_partition menu_select_device; do

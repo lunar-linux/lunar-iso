@@ -55,18 +55,6 @@ luks_log()
 }
 
 
-luks_failed()
-{ # WHAT OUTPUT [NOTE]
-  $DIALOG --cr-wrap --msgbox "$1 failed:
-
-$(tail -n 8 <<< "$2")
-
-The full output is in $LOG.${3:+
-
-$3}" 0 0
-}
-
-
 # the name DEV is open as, or nothing
 luks_name_on()
 { # DEV
@@ -224,7 +212,7 @@ luks_encrypt()
   fi
   block_devices rescan
   if [ $STATUS != 0 ]; then
-    luks_failed "Encrypting $1" "$OUTPUT"
+    storage_failed "Encrypting $1" "$OUTPUT"
     return 1
   fi
   # luks_open prints the name last
@@ -234,7 +222,7 @@ luks_encrypt()
 
 luks_unlock()
 { # DEV
-  local TEXT=$PASSPHRASE STORED=$PASSPHRASE OUTPUT STATUS UUID OTHER
+  local TEXT=$PASSPHRASE STORED=$PASSPHRASE OUTPUT STATUS REPORT UUID OTHER
   while true; do
     if [ -z "$STORED" ]; then
       TEXT=$($DIALOG --insecure --passwordbox "Passphrase for $1:" 0 0) || return
@@ -246,7 +234,7 @@ luks_unlock()
       break
     # cryptsetup has another status for an empty passphrase
     elif [ $STATUS != 2 ] && [ -n "$TEXT" ]; then
-      luks_failed "Opening $1" "$OUTPUT"
+      storage_failed "Opening $1" "$OUTPUT"
       return 1
     elif [ -z "$STORED" ]; then
       msgbox "Wrong passphrase, try again."
@@ -261,6 +249,9 @@ luks_unlock()
   block_devices rescan
   # luks_open prints the name last
   TEXT="$1 is open as /dev/mapper/${OUTPUT##*$'\n'}."
+  # what luks_open reports about the group on it
+  REPORT=$(grep -E '^(Volume group .* is incomplete,|Not all volumes of volume group )' <<< "$OUTPUT")
+  TEXT+=${REPORT:+$'\n\n'$REPORT}
   UUID=$(lvm_group_of "/dev/mapper/${OUTPUT##*$'\n'}")
   [ -z "$UUID" ] || OTHER=$(lvm_same_name "$UUID")
   if [ -n "$OTHER" ]; then
@@ -307,7 +298,7 @@ luks_open_menu()
   STATUS=$?
   luks_log "$OUTPUT"
   block_devices rescan
-  [ $STATUS == 0 ] || luks_failed "$WHAT" "$OUTPUT"
+  [ $STATUS == 0 ] || storage_failed "$WHAT" "$OUTPUT"
 }
 
 

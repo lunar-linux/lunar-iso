@@ -314,11 +314,9 @@ express_failed()
 { # WHAT
   block_devices rescan
   unset DONE_PARTITIONING
-  S_OK=\\Z1
-  L_OK=\\Z1
-  T_OK=\\Z1
+  partition_clear_selection
   STEP=3
-  luks_failed "$1" "$OUTPUT"
+  storage_failed "$1" "$OUTPUT"
 }
 
 
@@ -342,7 +340,7 @@ express_mkpart()
 
   if ! OUTPUT=$(blockdev --getsize64 "$DISK" 2>&1); then
     luks_log "$OUTPUT"
-    luks_failed "Reading the size of $DISK" "$OUTPUT"
+    storage_failed "Reading the size of $DISK" "$OUTPUT"
     return 1
   fi
   DISK_BYTES=$OUTPUT

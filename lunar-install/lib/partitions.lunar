@@ -207,7 +207,7 @@ partition_close_disk()
     if [ "$(partition_open_luks)" != "$OPEN" ]; then
       NOTE="Some encrypted devices may be locked now (step Y)."
     fi
-    luks_failed "Closing what is on $1" "$OUTPUT" "$NOTE"
+    storage_failed "Closing what is on $1" "$OUTPUT" "$NOTE"
     partition_restore
   fi
   return $STATUS

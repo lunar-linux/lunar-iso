@@ -176,18 +176,14 @@ menu_list_devices()
 # or nothing.
 menu_new_device()
 {
-  local DEVICE KIND
+  local DEVICE
   DEVICE=$(inputbox "Enter special device node" "/dev/")
   [ -n "$DEVICE" ] || return
   if [ ! -b "$(readlink -f "$DEVICE")" ]; then
     msgbox "Device $DEVICE does not exist or is not a valid device node. Perhaps you need to load a kernel module or start a subsystem first?"
     return 1
   fi
-  DEVICE=$(storage_device_name "$DEVICE")
-  if ! for KIND in part disk other; do block_devices listall $KIND; done | grep -qxF -- "$DEVICE"; then
-    block_devices add "$DEVICE:other"
-  fi
-  echo "$DEVICE"
+  storage_device_name "$DEVICE"
 }
 
 

@@ -228,6 +228,9 @@ Installation will continue. The full output is in $LOG."
     fi
     T_OK=\\Z2
     O_OK=
+    # not needed any more. Step C has nothing to warn about either: the new
+    # system has its keymap already
+    unset PASSPHRASE PASSPHRASE_KEYMAP
 
     install_bootloader &&
     install_kernels

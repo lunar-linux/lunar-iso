@@ -239,9 +239,7 @@ lvm_try()
   fi
   block_devices rescan
   if [ $STATUS != 0 ]; then
-    $DIALOG --cr-wrap --msgbox "$WHAT failed:
-$(tail -n 8 <<< "$OUTPUT")
-The full output is in $LOG." 0 0
+    storage_failed "$WHAT" "$OUTPUT"
   fi
   return $STATUS
 }

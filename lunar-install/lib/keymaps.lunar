@@ -48,11 +48,14 @@ keymap_menu()
 
   # Cancel keeps the one from before: the installed system gets KEYMAP
   if [ -n "$CHOICE" ]; then
-    KEYMAP=$CHOICE
-    $DIALOG --infobox "Loading keymap '$KEYMAP'..." 0 0
-    localectl set-keymap "$KEYMAP" || keymap_error
-    if [ -n "$PASSPHRASE" ] && [ "$(keymap_id "$PASSPHRASE_KEYMAP")" != "$(keymap_id "$KEYMAP")" ]; then
-      msgbox "Your passphrase was set with keymap ${PASSPHRASE_KEYMAP:-defkeymap}. At boot you will type it with $KEYMAP."
+    $DIALOG --infobox "Loading keymap '$CHOICE'..." 0 0
+    if localectl set-keymap "$CHOICE"; then
+      KEYMAP=$CHOICE
+      if [ -n "$PASSPHRASE" ] && [ "$(keymap_id "$PASSPHRASE_KEYMAP")" != "$(keymap_id "$KEYMAP")" ]; then
+        msgbox "Your passphrase was set with keymap ${PASSPHRASE_KEYMAP:-defkeymap}. At boot you will type it with $KEYMAP."
+      fi
+    else
+      keymap_error
     fi
   fi
 

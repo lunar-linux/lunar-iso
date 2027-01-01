@@ -552,7 +552,9 @@ failure()
   answer lunar "${@:3}"
   lvm_setup
   eq "$1 fails: message" "msgbox: $2 failed:
+
 $(seq 2 9 | sed "s/^/$1 error /")
+
 The full output is in $LOG." "$(sed -n '/^msgbox/,/^The full/p' "$T/shown")"
   eq "$1 fails: log" "$1 error 1" "$(grep -m1 error "$LOG")"
   eq "$1 fails: the last commands" "$1"$'\nblock_devices' "$(tail -n 2 "$T/calls" | cut -d' ' -f1)"
@@ -571,7 +573,9 @@ for CASE in 'home|volume home|The volume was not removed.' 'Delete group|volume 
   answer lunar "$CHOICE" yes
   lvm_setup
   eq "$WHAT stays: message" "msgbox: Deleting $WHAT failed:
+
 $WHY
+
 The full output is in $LOG." "$(sed -n '/^msgbox/,/^The full/p' "$T/shown")"
   eq "$WHAT stays: no pvremove" "" "$(grep pvremove "$T/calls")"
 done
@@ -590,8 +594,10 @@ echo pvremove > "$T/fail"
 answer lunar 'Delete group' yes
 lvm_setup
 eq "pvremove fails: message" "msgbox: Deleting volume group lunar failed:
+
 $(seq 3 9 | sed 's/^/pvremove error /')
 The group is deleted, but its disks could not be cleared.
+
 The full output is in $LOG." "$(sed -n '/^msgbox/,/^The full/p' "$T/shown")"
 
 # without the disks of the group its name could mean another group

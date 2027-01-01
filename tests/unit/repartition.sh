@@ -693,5 +693,15 @@ Cancel|lunar123|us|us|-|us|
 Cancel, none chosen before|lunar123|||-||
 ROWS
 
+reset
+PASSPHRASE=lunar123 PASSPHRASE_KEYMAP=us KEYMAP=us
+answer sv-latin1
+(
+  localectl() { [ "$1" == list-keymaps ] && echo sv-latin1; }
+  keymap_menu
+  eq "a keymap that can't be loaded" "us|msgbox: An error occured while loading your keymap, the keymap was not changed." "$KEYMAP|$(messages)"
+  exit $FAILED
+) || FAILED=1
+
 [ $FAILED == 0 ] && echo PASS
 exit $FAILED
