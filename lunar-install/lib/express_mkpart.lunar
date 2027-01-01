@@ -106,7 +106,7 @@ express_confirm()
       ;;
   esac
   if [ -n "$MARK" ]; then
-    TEXT+="\n\nIf you forget the passphrase, your data cannot be recovered."
+    TEXT+="\n\n$(luks_notes)"
   fi
   $DIALOG --yesno "$TEXT" 0 0
 }

@@ -178,6 +178,13 @@ luks_list_devices()
 }
 
 
+# what to know before encrypting, for the end of a question
+luks_notes()
+{
+  printf '%s' "Old data is not overwritten: parts of it can stay readable until new data replaces it.\n\nIf you forget the passphrase, your data cannot be recovered."
+}
+
+
 luks_encrypt()
 { # DEV
   local TYPE ARTICLE=a QUESTION OUTPUT STATUS
@@ -199,7 +206,7 @@ luks_encrypt()
       ;;
   esac
   # not confirm: it answers No by itself when confirmations are off
-  $DIALOG --defaultno --yesno "$QUESTION\n\nIf you forget the passphrase, your data cannot be recovered." 0 0 || return
+  $DIALOG --defaultno --yesno "$QUESTION\n\n$(luks_notes)" 0 0 || return
   ask_passphrase || return
 
   OUTPUT=$(printf %s "$PASSPHRASE" | luks_format "$1" 2>&1)
