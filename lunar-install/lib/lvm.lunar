@@ -19,14 +19,15 @@
 # selected by its UUID; the name is only shown.
 
 # UUID:NAME:SIZE:FREE:MISSING_DISKS:EXPORTED of all groups, or of the one with
-# UUID; EXPORTED is "exported" or empty
+# UUID; EXPORTED is "exported" or empty. LVM also prints messages on stdout,
+# about damaged metadata: those lines have no separator.
 lvm_groups()
 { # [UUID]
   local SELECT=()
   [ -z "$1" ] || SELECT=( -S "vg_uuid=$1" )
   vgs --noheadings --units b --nosuffix --separator : \
     -o vg_uuid,vg_name,vg_size,vg_free,vg_missing_pv_count,vg_exported \
-    "${SELECT[@]}" 2>> "$LOG" | tr -d ' ' | LC_ALL=C sort -t: -k2,2
+    "${SELECT[@]}" 2>> "$LOG" | grep : | tr -d ' ' | LC_ALL=C sort -t: -k2,2
 }
 
 
@@ -95,14 +96,14 @@ lvm_same_name_text()
   NAME=$(lvm_groups "$1" | cut -d: -f2)
   DISKS=$(partition_join $(lvm_disks "$1" | cut -d: -f1))
   OTHER=$(partition_join $(lvm_disks "$2" | cut -d: -f1))
-  echo "There is more than one volume group called $NAME: one on ${DISKS:-a missing disk}, another on ${OTHER:-a missing disk}. At boot LVM may activate only one of them, and the new system then doesn't start.
+  echo "There is more than one volume group called $NAME: one on ${DISKS:-a missing disk}, another on ${OTHER:-a missing disk}. At boot LVM may activate only one, and the new system may then not start.
 
-To rename the one on ${OTHER:-a missing disk}, open a shell from \"Settings\" (the second button of the main menu, \"Temporarily run a shell\") and type this, with a name of your choice for NEWNAME:
+To rename the one on ${OTHER:-a missing disk}, open a shell (\"Settings\", the second button of the main menu) and type this, with a name of your choice for NEWNAME:
 
 vgrename $2 NEWNAME
 vgchange -ay NEWNAME
 
-Then select its volumes in step M (again)."
+vgs -o vg_name,vg_uuid,pv_name shows the UUIDs again. Then select its volumes in step M (again)."
 }
 
 

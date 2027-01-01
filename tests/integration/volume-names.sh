@@ -66,6 +66,23 @@ t_e_g evil
 t_expect msgbox --text "Volume group evil has a volume with unusual characters in its name. It can't be changed here."
 i_run_g
 
+echo "== typed by hand"
+for dev in $(lvs --noheadings -o lv_path | sed 's/^ *//; s/ *$//'); do
+  for typed in "$dev" "/dev/dm-$(( $(stat -Lc %Lr "$dev") ))"; do
+    if [ "$dev" == /dev/evil/good ]; then
+      i_e_assign - ext4 / "$typed"
+    else
+      t_expect menu --title 'Partition Selection Menu' --answer New
+      t_expect input --text 'Enter special device node' --answer "$typed"
+      t_expect msgbox --text "Device $typed is a volume with unusual characters in its name. It can't be used here."
+    fi
+    PARTITIONS=()
+    partition_update_targets
+    i_run_m
+    t_eq "$typed: selected" "$([ "$dev" != /dev/evil/good ] || echo "$dev")" "$(cut -d: -f1 <<< "${PARTITIONS[0]}")"
+  done
+done
+
 echo "== the configuration"
 for dev in $(lvs --noheadings -o lv_path | sed 's/^ *//; s/ *$//'); do
   [ "$dev" != /dev/evil/good ] || continue

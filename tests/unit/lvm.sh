@@ -618,5 +618,11 @@ for f in lvm_wipe lvm_remove_volume lvm_remove_group; do
   eq "$f of nothing does nothing" "" "$(calls)"
 done
 
+# what LVM prints on stdout about damaged metadata is not a group
+lunar
+WANT=$(lvm_groups)
+eq "damaged metadata: groups" "$WANT" \
+  "$(eval "real_$(declare -f vgs)"; vgs() { echo "  Retrying metadata scan."; real_vgs "$@"; }; lvm_groups)"
+
 [ $FAILED == 0 ] && echo PASS
 exit $FAILED

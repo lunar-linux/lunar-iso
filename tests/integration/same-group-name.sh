@@ -28,7 +28,7 @@ t_new_dialogs
 NEW=$(lvm_group_of /dev/mapper/crypt0)
 t_eq "new group" lunar "$(lvm_group_of /dev/mapper/crypt0 vg_name)"
 
-TWICE="There is more than one volume group called lunar: one on /dev/mapper/crypt0, another on /dev/mapper/crypt1. At boot LVM may activate only one of them, and the new system then doesn't start. To rename the one on /dev/mapper/crypt1, open a shell from \"Settings\" (the second button of the main menu, \"Temporarily run a shell\") and type this, with a name of your choice for NEWNAME: vgrename $OLD NEWNAME vgchange -ay NEWNAME Then select its volumes in step M (again)."
+TWICE="There is more than one volume group called lunar: one on /dev/mapper/crypt0, another on /dev/mapper/crypt1. At boot LVM may activate only one, and the new system may then not start. To rename the one on /dev/mapper/crypt1, open a shell (\"Settings\", the second button of the main menu) and type this, with a name of your choice for NEWNAME: vgrename $OLD NEWNAME vgchange -ay NEWNAME vgs -o vg_name,vg_uuid,pv_name shows the UUIDs again. Then select its volumes in step M (again)."
 
 echo "== Y"
 block_devices init
@@ -88,6 +88,7 @@ t_dialogs_done
 t_new_dialogs
 
 echo "== renamed in the shell"
+t_contains "UUIDs in the shell" "$(timeout 20 vgs -o vg_name,vg_uuid,pv_name 2> /dev/null | tr -s ' ')" "lunar $OLD /dev/mapper/crypt1"
 timeout 20 vgrename -qq "$OLD" lunar_old || t_fail "vgrename"
 timeout 20 vgchange -qq -ay lunar_old || t_fail "vgchange"
 t_expect msgbox --text "/dev/lunar/home, selected for /home, is no longer there. Nothing was installed. Select the device again in step M."
