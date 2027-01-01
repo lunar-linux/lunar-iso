@@ -1,6 +1,7 @@
 # AC-7: encrypting a partition
 . "${TESTLIB:?}/lib.sh"
 t_need luks_setup block_devices
+OLD='Old data is not overwritten: parts of it can stay readable until new data replaces it.'
 
 D=$(t_mkdisk 600)
 t_mkparts "$D" 400
@@ -29,7 +30,7 @@ kill -INT "$tracer"
 wait "$tracer"
 
 t_dialogs_done
-t_eq "question" "$Q $SENT" "$(t_dlog get ntext yesno "$Q")"
+t_eq "question" "$Q $OLD $SENT" "$(t_dlog get ntext yesno "$Q")"
 t_defaultno "$Q"
 t_insecure_passwords
 t_done_label "$YTITLE"

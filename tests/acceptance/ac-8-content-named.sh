@@ -1,6 +1,7 @@
 # AC-8: content is named before it is erased
 . "${TESTLIB:?}/lib.sh"
 t_need luks_setup
+OLD='Old data is not overwritten: parts of it can stay readable until new data replaces it.'
 
 D=$(t_mkdisk 600)
 t_mkparts "$D" 200 200
@@ -23,8 +24,8 @@ for confirmations in on off; do
   t_e_y cancel
   luks_setup
   t_dialogs_done
-  t_eq "[CONFIRM=$CONFIRM] question for ext4" "$Q1 $SENT" "$(t_dlog get ntext yesno "$Q1")"
-  t_eq "[CONFIRM=$CONFIRM] question for LUKS" "$Q2 $SENT" "$(t_dlog get ntext yesno "$Q2")"
+  t_eq "[CONFIRM=$CONFIRM] question for ext4" "$Q1 $OLD $SENT" "$(t_dlog get ntext yesno "$Q1")"
+  t_eq "[CONFIRM=$CONFIRM] question for LUKS" "$Q2 $OLD $SENT" "$(t_dlog get ntext yesno "$Q2")"
   t_defaultno "$Q1"
   t_defaultno "$Q2"
   t_eq "[CONFIRM=$CONFIRM] $P changed" "$before_p" "$(t_checksum "$P")"
