@@ -216,7 +216,7 @@ partition_close_disk()
 
 partition_discs()
 {
-  local DISC PROG QUESTION OUTPUT STATUS ON_DISK ERASED='' ACTIVE='' IDENTITIES=()
+  local DISC PROG QUESTION OUTPUT STATUS ON_DISK RAID_GONE=() ACTIVE='' IDENTITIES=()
   EXPRESS="Create basic partition table and select target filesystems automatically"
   CFDISK="Curses based disk partition table manipulator"
   FDISK="Partition table manipulator"
@@ -251,7 +251,7 @@ partition_discs()
     fi
     express_mkpart "$DISC"
     STATUS=$?
-    [ -z "$ERASED" ] || raid_forget_disk "$DISC" "$ON_DISK"
+    raid_forgotten "$DISC"
     # A Cancel changes nothing, but the disk may have been closed above. When
     # the selection is empty it can also have failed, with its own message.
     if [ $STATUS == 0 ]; then
@@ -269,6 +269,7 @@ partition_discs()
     partition_clear_selection
     $PROG "$DISC"
     raid_forget_disk "$DISC" "$ON_DISK"
+    raid_forgotten "$DISC"
     partition_restore
     # on to step M, also when a later step was reached before
     if (( STEP >= 3 )); then

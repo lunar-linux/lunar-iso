@@ -147,14 +147,14 @@ express_mkpart()
   case $EXPRESS_RESULT in
     cancel) return 1 ;;
     failed|failed_early)
-      [ $EXPRESS_RESULT != failed ] || ERASED=yes
+      [ $EXPRESS_RESULT != failed ] || raid_forget_disk "$1" "$ON_DISK"
       unset PARTITIONS ROOT BOOT SWAPFILE SWAPSIZE SWAP_ENABLED DONE_PARTITIONING
       S_OK=$RED L_OK=$RED T_OK=$RED STEP=3
       msgbox "It failed."
       return 1
       ;;
   esac
-  ERASED=yes
+  raid_forget_disk "$1" "$ON_DISK"
   PARTITIONS=( "$T/sda3:/:ext4:defaults:1::-F:yes" )
   ROOT=$T/sda3 BOOT=$T/sda3 SWAPFILE=/swapfile DONE_PARTITIONING=1
   S_OK=$GREEN L_OK= T_OK= STEP=6
@@ -626,7 +626,9 @@ raid_is "arrays, refused" "$BEFORE_RAID" ""
 # names that only look alike
 reset
 RAIDARRAYS=( md0:1:/dev/nvme0n1p1,/dev/nvme0n10,/dev/nvme0n10p1:/dev/nvme0n1 )
+RAID_GONE=()
 raid_forget_disk /dev/nvme0n1 /dev/nvme0n1
+raid_forgotten /dev/nvme0n1
 raid_is "arrays, NVMe" "md0:1:/dev/nvme0n10,/dev/nvme0n10p1:" \
   "msgbox: After partitioning /dev/nvme0n1, these are no longer in a RAID array: /dev/nvme0n1p1 (md0) and /dev/nvme0n1 (md0). Add them again in step W if you still want them there."
 reset

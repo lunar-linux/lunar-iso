@@ -93,7 +93,7 @@ lsblk()
   for dev in ${dev:-$(awk '$1 == "-" { print $2 }' "$T/tree")}; do
     walk $dir "$dev"
   done | case $2 in
-    NAME,TYPE) cat ;;
+    NAME,TYPE|NAME,TYPE,MOUNTPOINTS) cat ;;
     FSTYPE) awk 'NR == FNR { fs[$1] = $2; next } { print fs[$1] }' "$T/fstype" - ;;
     *) echo "unexpected column $2" >&2 ;;
   esac
@@ -116,7 +116,11 @@ lvs()
 }
 
 pvs() { awk -v d="${*: -1}" -v f=$([[ $* == *vg_name* ]] && echo 3 || echo 2) '$1 == d { print "  " $f }' "$T/pv"; }
-vgs() { command grep "^${*: -1}:" <<< "$(sed 's/^/vg_uuid=/' "$T/vg")" | sed 's/^vg_uuid=/  /'; }
+vgs()
+{
+  [[ $* == *-S* ]] || { cat "$T/vg"; return; }
+  command grep "^${*: -1}:" <<< "$(sed 's/^/vg_uuid=/' "$T/vg")" | sed 's/^vg_uuid=/  /'
+}
 cryptsetup() { [ "$1" == isLuks ] && command grep -qxF -- "$2" "$T/isluks"; }
 
 # like the real one it fails on dm and md devices
@@ -664,6 +668,7 @@ TREE
   block_devices rescan
 }
 offered() { menu_list_devices | grep ^/dev/ | tr '\n' ' '; }
+GROUP_TEXT() { echo "/dev/sda2 is a disk of volume group ${2:-my-vg}, which step G can't delete. Erasing it can destroy all volumes of the group, also on other disks. To erase it all the same, use a shell ($1wipefs -a /dev/sda2)."; }
 SHELL_TEXT() { echo "$1 holds LVM data. Erase it in a shell first (wipefs -a $1)."; }
 Y_TEXT() { echo "$1 is encrypted (LUKS). Erase it in step Y first: unlock it, or encrypt it again if you don't have the passphrase, then choose Erase."; }
 
@@ -689,6 +694,8 @@ while IFS='|' read -r NAME ANSWERS WANT TEXT; do
   case $NAME in
     incomplete) echo 'u1:my-vg:0:0:1:' > "$T/vg" ;;
     exported)   echo 'u1:my-vg:0:0:0:exported' > "$T/vg" ;;
+    "two with one name") printf '%s\n' 'u1:my-vg:0:0:1:' 'u2:my-vg:0:0:0:' > "$T/vg" ;;
+    "odd name") echo 'u1:my$vg:0:0:1:' > "$T/vg" ;;
   esac
   answer ${ANSWERS//,/$'\t'}
   eq "step W, $NAME" "$WANT" "$(menu_select_device)"
@@ -698,13 +705,30 @@ locked or open LUKS|New,/dev/sda1||$(Y_TEXT /dev/sda1)
 LUKS that blkid doesn't report|New,/dev/sdc2||$(Y_TEXT /dev/sdc2)
 LUKS from the list|/dev/sdc2||$(Y_TEXT /dev/sdc2)
 LVM|New,/dev/sda2||/dev/sda2 is a disk of volume group my-vg. Delete the group in step G first, which erases all its volumes.
-incomplete|New,/dev/sda2||$(SHELL_TEXT /dev/sda2)
-exported|New,/dev/sda2||$(SHELL_TEXT /dev/sda2)
+incomplete|New,/dev/sda2||$(GROUP_TEXT 'vgchange -an my-vg, then ')
+exported|New,/dev/sda2||$(GROUP_TEXT '')
+two with one name|New,/dev/sda2||$(GROUP_TEXT 'vgchange -an -S vg_uuid=u1, then ')
+odd name|New,/dev/sda2||$(GROUP_TEXT 'vgchange -an -S vg_uuid=u1, then ' 'my$vg')
 LVM without a group|New,/dev/sdd1||$(SHELL_TEXT /dev/sdd1)
 a disk with LVM on it|/dev/sdd||/dev/sdd can't be used: $(SHELL_TEXT /dev/sdd1)
 LUKS on a disk|/dev/sdb||/dev/sdb is encrypted (LUKS). Erase it in a shell first (wipefs -a /dev/sdb).
 old RAID metadata|New,/dev/sdc1|/dev/sdc1|
 an empty disk|/dev/sde|/dev/sde|
+ROWS
+
+# start: step Y hides a member, so it has to leave the array before
+while IFS='|' read -r NAME TEXT; do
+  raid_model
+  # also LUKS on a volume
+  printf '%s\n' '/dev/sdc2 crypto_LUKS' '/dev/mapper/my--vg-my--lv crypto_LUKS' >> "$T/blkid"
+  RAIDARRAYS=( "md1:1:$NAME:" )
+  eq "start, $NAME" "$TEXT" "$(raid_member_problem "$NAME")"
+done << ROWS
+/dev/sdc2|/dev/sdc2 is encrypted (LUKS). Remove /dev/sdc2 from the array first. Then erase /dev/sdc2 in step Y: unlock it, or encrypt it again if you don't have the passphrase, then choose Erase.
+/dev/sdc|/dev/sdc can't be used: /dev/sdc2 is encrypted (LUKS). Remove /dev/sdc from the array first. Then erase /dev/sdc2 in step Y: unlock it, or encrypt it again if you don't have the passphrase, then choose Erase.
+/dev/sdb|/dev/sdb is encrypted (LUKS). Remove /dev/sdb from the array first. Then erase /dev/sdb in a shell (wipefs -a /dev/sdb).
+/dev/sda2|/dev/sda2 is a disk of volume group my-vg. Delete the group in step G first, which erases all its volumes.
+/dev/sdc1|
 ROWS
 
 # step M: a member or spare, what is on one and what one is on

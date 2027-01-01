@@ -376,8 +376,10 @@ express_mkpart()
     express_failed "Partitioning $DISK"
     return 1
   fi
-  # ERASED is for the caller
-  if ! { express_run express_close_disk && ERASED=yes && express_run express_partition; }; then
+  # out of the arrays before LUKS is opened: the names of what was on DISK are
+  # free now. ON_DISK is from the caller, which shows the message.
+  if ! { express_run express_close_disk && raid_forget_disk "$DISK" "$ON_DISK" &&
+      express_run express_partition; }; then
     express_cleanup
     express_failed "Partitioning $DISK"
     return 1

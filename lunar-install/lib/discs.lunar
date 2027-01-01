@@ -102,11 +102,13 @@ raid_selected()
 
 # The message when DEV, or something on it, holds LUKS or LVM; nothing
 # otherwise. Old RAID metadata is no reason: blkid reports it first, and only
-# a new array can reuse such a partition.
+# a new array can reuse such a partition. With "member" DEV is in an array that
+# isn't started: step Y hides it until it is removed there.
 raid_content()
-{ # DEV
-  local LINE NAME TYPE UUID RECORD GROUP MISSING EXPORTED
-  for LINE in $(storage_users "$1" 2>> "$LOG"); do
+{ # DEV [member]
+  local LINE NAME TYPE UUID RECORD GROUP MISSING EXPORTED ERASE FIRST COMMAND
+  # DEV first: erasing that also gets rid of what is on it
+  for LINE in $(storage_users "$1" 2>> "$LOG" | sed '1!G;h;$!d'); do
     NAME=${LINE% *}
     [ "${LINE##* }" != "lvm" ] || NAME=$(lvm_device_name "$NAME")
     TYPE=$(blkid -p -s TYPE -o value "$NAME" 2> /dev/null)
@@ -119,11 +121,15 @@ raid_content()
     fi
     case $TYPE in
       crypto_LUKS)
+        ERASE="Erase it in" FIRST=" first"
+        if [ -n "$2" ]; then
+          ERASE="Remove $1 from the array first. Then erase $NAME in" FIRST=
+        fi
         if [ "${LINE##* }" == "disk" ]; then
           # not in the list of step Y
-          echo "$NAME is encrypted (LUKS). Erase it in a shell first (wipefs -a $NAME)."
+          echo "$NAME is encrypted (LUKS). $ERASE a shell$FIRST (wipefs -a $NAME)."
         else
-          echo "$NAME is encrypted (LUKS). Erase it in step Y first: unlock it, or encrypt it again if you don't have the passphrase, then choose Erase."
+          echo "$NAME is encrypted (LUKS). $ERASE step Y$FIRST: unlock it, or encrypt it again if you don't have the passphrase, then choose Erase."
         fi
         return
         ;;
@@ -133,8 +139,20 @@ raid_content()
         IFS=: read -r UUID GROUP _ _ MISSING EXPORTED <<< "$RECORD"
         if [ -n "$GROUP" ] && [ -z "$(lvm_group_problem "$GROUP" "$MISSING" "$EXPORTED" "$UUID")" ]; then
           echo "$NAME is a disk of volume group $GROUP. Delete the group in step G first, which erases all its volumes."
+        elif [ -n "$GROUP" ]; then
+          # not for an exported group: it is never active, and vgchange fails
+          COMMAND=
+          if [ -z "$EXPORTED" ]; then
+            # LVM refuses a name that two groups have
+            if storage_name_ok "$GROUP" && [ -z "$(lvm_same_name "$UUID")" ]; then
+              COMMAND="vgchange -an $GROUP, then "
+            else
+              COMMAND="vgchange -an -S vg_uuid=$UUID, then "
+            fi
+          fi
+          echo "$NAME is a disk of volume group $GROUP, which step G can't delete. Erasing it can destroy all volumes of the group, also on other disks. To erase it all the same, use a shell (${COMMAND}wipefs -a $NAME)."
         else
-          # step G doesn't show it, or can't delete the group
+          # step G doesn't show it
           echo "$NAME holds LVM data. Erase it in a shell first (wipefs -a $NAME)."
         fi
         return
@@ -168,7 +186,7 @@ raid_member_problem()
   fi
   PROBLEM=$(raid_selected "$1")
   [ -n "$PROBLEM" ] || PROBLEM=$(storage_in_use "$LIST")
-  [ -n "$PROBLEM" ] || PROBLEM=$(raid_content "$1")
+  [ -n "$PROBLEM" ] || PROBLEM=$(raid_content "$1" member)
   raid_name_member "$1" "$PROBLEM"
 }
 
@@ -194,10 +212,11 @@ raid_names_on()
 
 
 # After DISK was partitioned: a path that was on it can be something else now,
-# so take it out of the arrays that aren't started. Rescan afterwards.
+# so take it out of the arrays that aren't started. Adds "DEV (ARRAY)" to
+# RAID_GONE of the caller, for raid_forgotten. Rescan afterwards.
 raid_forget_disk()
 { # DISK NAMES
-  local N RECORD NAME LEVEL MEMBERS SPARES LIST KEPT DEV PREFIX GONE=()
+  local N RECORD NAME LEVEL MEMBERS SPARES LIST KEPT DEV PREFIX
   PREFIX=$(part_dev "$1" '')
   for (( N=0 ; N<${#RAIDARRAYS[@]} ; N++ )); do
     IFS=: read -r NAME LEVEL MEMBERS SPARES <<< "${RAIDARRAYS[$N]}"
@@ -210,7 +229,7 @@ raid_forget_disk()
       for DEV in $(tr ',' '\n' <<< "$LIST"); do
         # by its name also one that was gone before
         if grep -qxF -- "$DEV" <<< "$2" || [[ $DEV =~ ^"$PREFIX"[0-9]+$ ]]; then
-          GONE+=( "$DEV ($NAME)" )
+          RAID_GONE+=( "$DEV ($NAME)" )
         else
           KEPT+=${KEPT:+,}$DEV
         fi
@@ -219,8 +238,13 @@ raid_forget_disk()
     done
     RAIDARRAYS[$N]=$RECORD
   done
-  if [ ${#GONE[@]} != 0 ]; then
-    msgbox "After partitioning $1, these are no longer in a RAID array: $(partition_join "${GONE[@]}"). Add them again in step W if you still want them there."
+}
+
+
+raid_forgotten()
+{ # DISK
+  if [ ${#RAID_GONE[@]} != 0 ]; then
+    msgbox "After partitioning $1, these are no longer in a RAID array: $(partition_join "${RAID_GONE[@]}"). Add them again in step W if you still want them there."
   fi
 }
 

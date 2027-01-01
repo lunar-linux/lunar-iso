@@ -56,7 +56,8 @@ that isn't started:
 - W doesn't take what is selected in M, a disk with a selected partition on
   it, or anything that holds LUKS or LVM. Erase that first: LUKS in step Y,
   a volume group in step G, and what these don't list in a shell
-  (`wipefs -a DEVICE`).
+  (`wipefs -a DEVICE`). If step G can't delete the group, erasing one of its
+  disks can destroy all its volumes, also those on other disks.
 - W hides partitions with old RAID metadata. To reuse one, enter it under
   "New".
 - Running a partitioning program on a disk (step P), or a guided layout that
@@ -66,7 +67,12 @@ that isn't started:
 
 "start" checks the members once more, because a shell can change disks too.
 It refuses one that no longer exists, is selected in M, is mounted or used as
-swap, or holds LUKS or LVM.
+swap, or holds LUKS or LVM. To erase LUKS on a member, remove it from the
+array first, as step Y doesn't show members.
+
+The name of an encrypted device in such an array, such as `crypt0`, is not
+given to another device while it is closed. Remove it from the array to free
+the name.
 
 A started array can't be changed in W. Use it in Y, G or M like a partition.
 
