@@ -84,6 +84,9 @@ t_items encrypted-lvm yes
 t_free_line encrypted-lvm
 [[ $W_NTEXT == *"$W_OLD $W_FORGET" ]] || t_fail "encrypted-lvm: the summary does not end '$W_OLD $W_FORGET': $W_NTEXT"
 
+t_summary encrypted
+[[ $W_NTEXT == *"$W_OLD $W_FORGET" ]] || t_fail "encrypted: the summary does not end '$W_OLD $W_FORGET': $W_NTEXT"
+
 t_summary lvm
 t_items lvm no
 t_free_line lvm
