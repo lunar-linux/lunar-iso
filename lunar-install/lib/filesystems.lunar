@@ -31,6 +31,10 @@ menu_list_targets()
 {
   local DEVICE FBLKS FSIZE PTYPE FSTYPE MNTPNT N
   for DEVICE in $(block_devices listall part; block_devices listall other); do
+    # step W has it; one that is selected all the same can be unassigned
+    if [ -n "$(raid_pending "$DEVICE")" ] && ! lvm_mount_point "$DEVICE" > /dev/null; then
+      continue
+    fi
     if [ -e $DEVICE ]; then
       FBLKS=$(sfdisk -s $DEVICE)
       if (( FBLKS <= 10 )) ; then
@@ -146,7 +150,12 @@ supports_trim()
       ;;
   esac
   for DISC in $DISCS; do
-    hdparm -I $DISC | grep -q TRIM || return 1
+    if [[ $DISC == /dev/nvme* ]]; then
+      # hdparm can't ask these
+      storage_disk_trim $DISC 2> /dev/null || return 1
+    else
+      hdparm -I $DISC | grep -q TRIM || return 1
+    fi
   done
 }
 

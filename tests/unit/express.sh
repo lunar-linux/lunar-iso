@@ -12,6 +12,7 @@ export IFS=$'\t\n'
 unset LC_ALL
 FAILED=0
 LOG=$T/log
+MDSTAT=$T/mdstat
 MEMINFO=$T/meminfo
 DIALOG="dlg
 --stdout"
@@ -19,7 +20,7 @@ DISK=$T/sda
 GB=1073741824
 PW=' lunar 123 '
 
-for lib in dialogs storage filesystems luks lvm target partitions express_mkpart; do
+for lib in dialogs storage discs filesystems luks lvm target partitions express_mkpart; do
   . "$HERE/../../lunar-install/lib/$lib.lunar" || exit 1
 done
 
@@ -354,6 +355,31 @@ done
 
 eq "the locked state is the one at the start" "$(printf '%s_OK="\\\\Z1"\n' L S T)" \
   "$(grep -oE '\b[LST]_OK="\\\\Z1"' "$HERE/../../lunar-install/lib/installer.lunar")"
+
+# --------------------------------- members of a RAID array that isn't started
+while IFS='|' read -r what file line want; do
+  reset
+  [ -z "$file" ] || echo "$line" > "$T/$file"
+  echo '/dev/mapper/crypt0 crypt' > "$T/open"
+  RAIDARRAYS=( "md0:1:${DISK}2,/dev/sdz1:/dev/mapper/crypt0" ) RAID_GONE=()
+  ON_DISK=/dev/mapper/crypt0
+  start encrypted
+  eq "RAID, $what" "$want" "${RAIDARRAYS[*]}"
+  eq "RAID, $what: for the message" "$([[ $want == *crypt0 ]] || echo 2)" "${RAID_GONE[*]:+${#RAID_GONE[@]}}"
+  [ "$what" != "done" ] || eq "RAID: the name is free" /dev/mapper/crypt0 "$ROOT"
+done << ROWS
+done|||md0:1:/dev/sdz1:
+the first command fails|fail|wipefs -a $DISK|md0:1:/dev/sdz1:
+a later command fails|fail|partprobe $DISK|md0:1:/dev/sdz1:
+closing fails|fail|cryptsetup close crypt0|md0:1:${DISK}2,/dev/sdz1:/dev/mapper/crypt0
+mounted|mounts|$DISK /mnt|md0:1:${DISK}2,/dev/sdz1:/dev/mapper/crypt0
+mounted during the questions|late|mounts $DISK /mnt|md0:1:${DISK}2,/dev/sdz1:/dev/mapper/crypt0
+ROWS
+reset
+answer standard -
+express_mkpart "$DISK"
+eq "RAID, canceled" "md0:1:${DISK}2,/dev/sdz1:/dev/mapper/crypt0" "${RAIDARRAYS[*]}"
+RAIDARRAYS=()
 
 # ------------------------------------------------------------------ cancel
 canceled()

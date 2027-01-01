@@ -11,6 +11,7 @@ unset LC_ALL
 FAILED=0
 
 . "$HERE/../../lunar-install/lib/storage.lunar" || exit 1
+. "$HERE/../../lunar-install/lib/luks.lunar" || exit 1
 
 eq()
 { # DESCRIPTION EXPECTED ACTUAL
@@ -288,6 +289,10 @@ printf 'crypt0\ncrypt2\ncrypt10\n' > "$T/dm"
 eq "lowest free name" crypt1 "$(printf %s lunar123 | luks_open /dev/sda1 2> /dev/null)"
 printf 'crypt1\nlunar-crypt0\n' > "$T/dm"
 eq "crypt0 is free again" crypt0 "$(printf %s lunar123 | luks_open /dev/sda1 2> /dev/null)"
+# a closed one that an array still names isn't free, also as a spare
+RAIDARRAYS=( md0:1:/dev/sda9,/dev/mapper/crypt0:/dev/mapper/crypt1 md1:1:/dev/mapper/crypt20: )
+eq "names in a RAID record" crypt2 "$(printf %s lunar123 | luks_open /dev/sda1 2> /dev/null)"
+RAIDARRAYS=()
 
 reset
 echo 'cryptsetup open' > "$T/fail"

@@ -76,12 +76,11 @@ group_name_problem()
 # prints) supports TRIM. Not hdparm: it can't ask NVMe disks.
 storage_trim()
 {
-  local DISK MAX DISKS
+  local DISK DISKS
   DISKS=$(awk -F '\t' '$2 == "disk" { print $1 }' <<< "$1")
   [ -n "$DISKS" ] || return 1
   for DISK in $DISKS; do
-    MAX=$(lsblk -dnbo DISC-MAX "$DISK" | tr -d ' ')
-    (( ${MAX:-0} > 0 )) || return 1
+    storage_disk_trim "$DISK" || return 1
   done
 }
 

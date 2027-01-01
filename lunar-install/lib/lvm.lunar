@@ -202,7 +202,8 @@ lvm_candidates()
     esac
     SIZE=$(blockdev --getsize64 "$DEV" 2>> "$LOG")
     if (( ${SIZE:-0} >= 33554432 )) && ! is_storage_member "$DEV" &&
-        ! lvm_mount_point "$DEV" > /dev/null && ! lvm_is_inside_group "$DEV" "$1"; then
+        ! lvm_mount_point "$DEV" > /dev/null &&
+        [ -z "$(raid_pending "$DEV")" ] && ! lvm_is_inside_group "$DEV" "$1"; then
       echo "$DEV:$SIZE"
     fi
   done
