@@ -113,7 +113,7 @@ storage_close_disk()
 }
 lvs()
 {
-  eq "lvs lists the active volumes" "--noheadings -o lv_uuid -S lv_active=active" "$(IFS=' '; echo "$*")" >&2
+  eq "lvs lists the active volumes" "-qq --noheadings -o lv_uuid -S lv_active=active" "$(IFS=' '; echo "$*")" >&2
   awk '$3 == "active" { print "  " $1 "-" $2 }' "$T/lv"
 }
 lvchange()

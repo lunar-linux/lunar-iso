@@ -185,7 +185,7 @@ menu_new_device()
   fi
   # LVM's name for it: the one in /dev/mapper can be read in two ways
   NUMBER=$(stat -Lc 'lv_kernel_major=%Hr && lv_kernel_minor=%Lr' "$DEVICE" 2> /dev/null) &&
-    NAME=$(lvs --noheadings -o lv_name -S "$NUMBER" 2>> "${LOG:-/dev/null}" | sed 's/^ *//; s/ *$//')
+    NAME=$(lvs -qq --noheadings -o lv_name -S "$NUMBER" 2>> "${LOG:-/dev/null}" | sed 's/^ *//; s/ *$//')
   if [ -n "$NAME" ] && ! storage_name_ok "$NAME"; then
     msgbox "Device $DEVICE is a volume with unusual characters in its name. It can't be used here."
     return 1

@@ -618,11 +618,9 @@ for f in lvm_wipe lvm_remove_volume lvm_remove_group; do
   eq "$f of nothing does nothing" "" "$(calls)"
 done
 
-# what LVM prints on stdout about damaged metadata is not a group
-lunar
-WANT=$(lvm_groups)
-eq "damaged metadata: groups" "$WANT" \
-  "$(eval "real_$(declare -f vgs)"; vgs() { echo "  Retrying metadata scan."; real_vgs "$@"; }; lvm_groups)"
+# without -qq they print a line of their own about damaged metadata
+eq "queries of LVM without -qq" "" \
+  "$(grep -nE '(^|[^a-z_])(pvs|lvs|vgs) -' "$HERE"/../../lunar-install/lib/*.lunar | grep -vE ' -qq |vgs -o vg_name,vg_uuid,pv_name shows')"
 
 [ $FAILED == 0 ] && echo PASS
 exit $FAILED

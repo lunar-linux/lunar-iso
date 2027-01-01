@@ -19,15 +19,14 @@
 # selected by its UUID; the name is only shown.
 
 # UUID:NAME:SIZE:FREE:MISSING_DISKS:EXPORTED of all groups, or of the one with
-# UUID; EXPORTED is "exported" or empty. LVM also prints messages on stdout,
-# about damaged metadata: those lines have no separator.
+# UUID; EXPORTED is "exported" or empty
 lvm_groups()
 { # [UUID]
   local SELECT=()
   [ -z "$1" ] || SELECT=( -S "vg_uuid=$1" )
-  vgs --noheadings --units b --nosuffix --separator : \
+  vgs -qq --noheadings --units b --nosuffix --separator : \
     -o vg_uuid,vg_name,vg_size,vg_free,vg_missing_pv_count,vg_exported \
-    "${SELECT[@]}" 2>> "$LOG" | grep : | tr -d ' ' | LC_ALL=C sort -t: -k2,2
+    "${SELECT[@]}" 2>> "$LOG" | tr -d ' ' | LC_ALL=C sort -t: -k2,2
 }
 
 
@@ -35,7 +34,7 @@ lvm_groups()
 # LVM lists none, without an error, when the group is exported.
 lvm_volumes()
 { # GROUP_UUID
-  lvs --noheadings --units b --nosuffix --separator : \
+  lvs -qq --noheadings --units b --nosuffix --separator : \
     -o lv_uuid,lv_name,lv_size,lv_active,lv_path \
     -S "vg_uuid=$1" 2>> "$LOG" | tr -d ' ' | LC_ALL=C sort -t: -k2,2
   return "${PIPESTATUS[0]}"
@@ -49,7 +48,7 @@ lvm_volumes()
 lvm_volume_users()
 { # UUID
   local LIST
-  LIST=$(lvs --noheadings --separator : -o lv_uuid,lv_name,pool_lv_uuid,origin_uuid) || return 1
+  LIST=$(lvs -qq --noheadings --separator : -o lv_uuid,lv_name,pool_lv_uuid,origin_uuid) || return 1
   tr -d ' ' <<< "$LIST" | LC_ALL=C sort -t: -k2,2 |
     awk -F: -v uuid="$1" '
       { name[NR] = $2; pool[NR] = $3; origin[NR] = $4 }
@@ -68,7 +67,7 @@ lvm_volume_users()
 # DEV:SIZE of the disks in a group, without the missing ones
 lvm_disks()
 { # GROUP_UUID
-  pvs --noheadings --units b --nosuffix --separator : -o pv_name,dev_size \
+  pvs -qq --noheadings --units b --nosuffix --separator : -o pv_name,dev_size \
     -S "vg_uuid=$1" 2>> "$LOG" | tr -d ' ' | grep '^/' | sort -V
 }
 
@@ -134,7 +133,7 @@ lvm_names_ok()
   local NAME
   while IFS= read -r NAME; do
     storage_name_ok "$NAME" || return 1
-  done < <(lvs --noheadings -o lv_name -S "vg_uuid=$1" 2>> "$LOG" | sed 's/^ *//; s/ *$//')
+  done < <(lvs -qq --noheadings -o lv_name -S "vg_uuid=$1" 2>> "$LOG" | sed 's/^ *//; s/ *$//')
 }
 
 
@@ -307,7 +306,7 @@ lvm_remove_volume()
     return 1
   fi
   lvremove -y -S "lv_uuid=$1" || return
-  if ! LEFT=$(lvs --noheadings -o lv_uuid); then
+  if ! LEFT=$(lvs -qq --noheadings -o lv_uuid); then
     echo "It could not be checked whether the volume was removed." >&2
     return 1
   elif [[ $LEFT == *"$1"* ]]; then
@@ -327,7 +326,7 @@ lvm_remove_group()
     return 1
   fi
   vgremove -y -S "vg_uuid=$1" || return
-  if ! LEFT=$(vgs --noheadings -o vg_uuid -S "vg_uuid=$1"); then
+  if ! LEFT=$(vgs -qq --noheadings -o vg_uuid -S "vg_uuid=$1"); then
     echo "It could not be checked whether the group was removed." >&2
     return 1
   elif [ -n "$LEFT" ]; then

@@ -129,7 +129,7 @@ partition_clear_selection()
 partition_remember()
 {
   local RECORD
-  ACTIVE=$(lvs --noheadings -o lv_uuid -S lv_active=active 2>> "$LOG" | tr -d ' ')
+  ACTIVE=$(lvs -qq --noheadings -o lv_uuid -S lv_active=active 2>> "$LOG" | tr -d ' ')
   IDENTITIES=()
   for RECORD in "${PARTITIONS[@]}"; do
     IDENTITIES+=( "$(storage_identity "${RECORD%%:*}")" )

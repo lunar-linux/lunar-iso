@@ -135,7 +135,7 @@ pvs()
 {
   case $* in
     *-S*) awk -v u="${*: -1}" '"vg_uuid=" $2 == u { print "  " $1 ":1" }' "$T/pv" ;;
-    *) awk -v d="${*: -1}" -v f="$3" '$1 == d { print "  " (f == "vg_name" ? $3 : $2) }' "$T/pv" ;;
+    *) awk -v d="${*: -1}" -v f="$4" '$1 == d { print "  " (f == "vg_name" ? $3 : $2) }' "$T/pv" ;;
   esac
 }
 lsblk()

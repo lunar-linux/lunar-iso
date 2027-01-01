@@ -157,7 +157,7 @@ express_check_disk()
   for LINE in $(storage_users "$DISK" 2>> "$LOG"); do
     VG=$(lvm_group_of "${LINE% *}")
     [ -n "$VG" ] || continue
-    for LV in $(lvs --noheadings -o lv_path -S "vg_uuid=$VG && lv_active=active" 2>> "$LOG" | tr -d ' '); do
+    for LV in $(lvs -qq --noheadings -o lv_path -S "vg_uuid=$VG && lv_active=active" 2>> "$LOG" | tr -d ' '); do
       LIST+=$'\n'$(lsblk -rnpo NAME,TYPE,MOUNTPOINTS "$LV" 2>> "$LOG")
     done
   done
