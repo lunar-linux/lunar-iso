@@ -45,7 +45,7 @@ block_devices()
       for RECORD in "${RAIDARRAYS[@]}"; do
         DEVICE=${RECORD%%:*}
         # not started yet: raid_setup frees it after the start
-        if ! grep -qw "^$DEVICE" /proc/mdstat 2> /dev/null; then
+        if ! raid_started "$DEVICE"; then
           block_devices add "/dev/$DEVICE:other:used"
         fi
         # a whole disk stays listed, also when its array runs
@@ -166,8 +166,11 @@ menu_list_devices()
 {
   local DEVICE
   for DEVICE in $(block_devices list part; block_devices list disk; block_devices list other); do
-    echo $DEVICE
-    echo "Block device"
+    # such as a whole disk with a selected partition
+    if [ -z "$(raid_selected "$DEVICE")$(raid_pending "$DEVICE")" ]; then
+      echo $DEVICE
+      echo "Block device"
+    fi
   done
 }
 
@@ -196,7 +199,7 @@ menu_new_device()
 
 menu_select_device()
 {
-  local TITLE HELP DEVICE
+  local TITLE HELP DEVICE PROBLEM
   TITLE="Device Selection Menu"
   HELP="Please select a block device"
   DEVICE=$($DIALOG --title "$TITLE" --cancel-label "Exit" --menu "$HELP" 0 0 0 `menu_list_devices` "New" "Add an unlisted device to this list...")
@@ -204,8 +207,16 @@ menu_select_device()
     DEVICE=$(menu_new_device)
     # the menu lists only unused devices
     if [ -n "$DEVICE" ] &&
-        { lvm_mount_point "$DEVICE" > /dev/null || [ -n "$(luks_raid_of "$DEVICE")" ]; }; then
+        [ -n "$(luks_raid_of "$DEVICE")$(raid_selected "$DEVICE")$(raid_pending "$DEVICE")" ]; then
       msgbox "Device $DEVICE is already in use!"
+      unset DEVICE
+    fi
+  fi
+  # the list has whole disks whatever is on them
+  if [ -n "$DEVICE" ]; then
+    PROBLEM=$(raid_content "$DEVICE")
+    if [ -n "$PROBLEM" ]; then
+      msgbox "$(raid_name_member "$DEVICE" "$PROBLEM")"
       unset DEVICE
     fi
   fi

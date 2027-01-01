@@ -216,7 +216,7 @@ partition_close_disk()
 
 partition_discs()
 {
-  local DISC PROG QUESTION OUTPUT STATUS ACTIVE='' IDENTITIES=()
+  local DISC PROG QUESTION OUTPUT STATUS ON_DISK ERASED='' ACTIVE='' IDENTITIES=()
   EXPRESS="Create basic partition table and select target filesystems automatically"
   CFDISK="Curses based disk partition table manipulator"
   FDISK="Partition table manipulator"
@@ -243,6 +243,7 @@ partition_discs()
     lvm_ask "$QUESTION" || return
   fi
 
+  ON_DISK=$(raid_names_on "$DISC")
   if [ "$PROG" == "express_mkpart" ]; then
     # it has its own summary
     if [ -n "$QUESTION" ]; then
@@ -250,6 +251,7 @@ partition_discs()
     fi
     express_mkpart "$DISC"
     STATUS=$?
+    [ -z "$ERASED" ] || raid_forget_disk "$DISC" "$ON_DISK"
     # A Cancel changes nothing, but the disk may have been closed above. When
     # the selection is empty it can also have failed, with its own message.
     if [ $STATUS == 0 ]; then
@@ -266,6 +268,7 @@ partition_discs()
     partition_close_disk "$DISC" || return
     partition_clear_selection
     $PROG "$DISC"
+    raid_forget_disk "$DISC" "$ON_DISK"
     partition_restore
     # on to step M, also when a later step was reached before
     if (( STEP >= 3 )); then
@@ -300,7 +303,7 @@ check_partition()
 
 menu_select_partitions()
 {
-  local PART N MNTPNT FSYS MNT_OPTS FSCK_PASS CHECK FORCE FORMAT ACTIVE='' IDENTITIES=()
+  local PART N MNTPNT FSYS MNT_OPTS FSCK_PASS CHECK FORCE FORMAT ARRAY ACTIVE='' IDENTITIES=()
   # a shell can have renamed or closed devices: list what is there now
   partition_restore "No longer there, so"
   while true; do
@@ -321,6 +324,11 @@ menu_select_partitions()
         continue 2
       fi
     done
+    ARRAY=$(raid_pending "$PART")
+    if [ -n "$ARRAY" ]; then
+      msgbox "$PART is used by RAID array $ARRAY. Remove it there first."
+      continue
+    fi
     FSYS=$(menu_get_filesystem)
     if [ -z "$FSYS" ]; then
       continue

@@ -148,7 +148,7 @@ express_name_arrays()
 # it, and after step T the new system stays mounted.
 express_check_disk()
 {
-  local LINE VG LV LIST IN_USE POINT NAME TYPE
+  local LINE VG LV LIST IN_USE
   if ! LIST=$(lsblk -rnpo NAME,TYPE,MOUNTPOINTS "$DISK" 2>> "$LOG"); then
     echo "The devices on $DISK could not be read. The full output is in $LOG."
     return 1
@@ -161,19 +161,9 @@ express_check_disk()
       LIST+=$'\n'$(lsblk -rnpo NAME,TYPE,MOUNTPOINTS "$LV" 2>> "$LOG")
     done
   done
-  # Several mount points of a device are separated by \x0a. The deepest one is
-  # named, since those above it can't be unmounted before; swap only without any.
-  IN_USE=$(awk '{ n = split($3, points, /\\x0a/)
-                  for (i = 1; i <= n; i++) print points[i], $1, $2 }' <<< "$LIST" | LC_ALL=C sort -r)
-  IN_USE=$(grep -m1 '^/' <<< "$IN_USE" || grep -m1 -F '[SWAP]' <<< "$IN_USE")
+  IN_USE=$(storage_in_use "$LIST")
   if [ -n "$IN_USE" ]; then
-    IFS=' ' read -r POINT NAME TYPE <<< "$IN_USE"
-    [ "$TYPE" != "lvm" ] || NAME=$(lvm_device_name "$NAME")
-    if [ "$POINT" == "[SWAP]" ]; then
-      echo "$DISK can't be erased: $NAME is used as swap. Turn it off first (swapoff $NAME)."
-    else
-      echo "$DISK can't be erased: $NAME is mounted on $(printf %b "$POINT"). Unmount it first."
-    fi
+    echo "$DISK can't be erased: $IN_USE"
     return 1
   fi
   LIST=$(express_name_arrays 2>> "$LOG")
@@ -216,6 +206,13 @@ express_wipe()
 }
 
 
+# apart from express_partition: when this fails, DISK is as it was
+express_close_disk()
+{
+  storage_close_disk "$DISK"
+}
+
+
 express_partition()
 {
   # 1MB: parted aligns what starts there, but not what starts at 0
@@ -223,7 +220,6 @@ express_partition()
   # parted has its own name for it
   [ "$TYPE" != "vfat" ] || TYPE=fat32
 
-  storage_close_disk "$DISK" || return 1
   # a partition in use fails here, before the partition table is touched
   for PART in $(storage_users "$DISK" | awk '$2 == "part" { print $1 }'); do
     [[ $PART != "$DISK"* ]] || express_wipe "$PART" || return 1
@@ -380,7 +376,8 @@ express_mkpart()
     express_failed "Partitioning $DISK"
     return 1
   fi
-  if ! express_run express_partition; then
+  # ERASED is for the caller
+  if ! { express_run express_close_disk && ERASED=yes && express_run express_partition; }; then
     express_cleanup
     express_failed "Partitioning $DISK"
     return 1

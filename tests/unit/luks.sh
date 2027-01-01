@@ -10,8 +10,9 @@ trap 'rm -rf "${T:?}"' EXIT
 export IFS=$'\t\n'
 unset LC_ALL PASSPHRASE PASSPHRASE_KEYMAP KEYMAP
 FAILED=0
+MDSTAT=$T/mdstat
 
-for lib in dialogs storage block_devices filesystems luks lvm partitions; do
+for lib in dialogs storage block_devices discs filesystems luks lvm partitions; do
   . "$HERE/../../lunar-install/lib/$lib.lunar" || exit 1
 done
 

@@ -12,12 +12,13 @@ export IFS=$'\t\n'
 unset LC_ALL
 FAILED=0
 LOG=$T/log
+MDSTAT=$T/mdstat
 DIALOG="dlg
 --stdout"
 RED='\Z1'
 GREEN='\Z2'
 
-for lib in dialogs block_devices storage filesystems luks lvm express_mkpart partitions keymaps; do
+for lib in dialogs block_devices discs storage filesystems luks lvm target express_mkpart partitions keymaps; do
   . "$HERE/../../lunar-install/lib/$lib.lunar" || exit 1
 done
 
@@ -66,7 +67,8 @@ reset()
   for f in sda1 sda2 sda3 sdb1 crypt0 root; do echo "id of $f" > "$T/$f"; done
   STEP=3 S_OK=$RED L_OK=$RED T_OK=$RED P_OK= DONE_PARTITIONING= CONFIRM=on
   PASSPHRASE= PASSPHRASE_KEYMAP= KEYMAP= C_OK=
-  unset PARTITIONS ROOT BOOT SWAPFILE SWAPSIZE SWAP_ENABLED
+  unset PARTITIONS ROOT BOOT SWAPFILE SWAPSIZE SWAP_ENABLED RAIDARRAYS
+  : > "$MDSTAT"
   EXPRESS_RESULT=done
 }
 # a selection made in step M, with everything after it allowed
@@ -144,13 +146,15 @@ express_mkpart()
   called express_mkpart "$@" "${#PARTITIONS[@]}"
   case $EXPRESS_RESULT in
     cancel) return 1 ;;
-    failed)
+    failed|failed_early)
+      [ $EXPRESS_RESULT != failed ] || ERASED=yes
       unset PARTITIONS ROOT BOOT SWAPFILE SWAPSIZE SWAP_ENABLED DONE_PARTITIONING
       S_OK=$RED L_OK=$RED T_OK=$RED STEP=3
       msgbox "It failed."
       return 1
       ;;
   esac
+  ERASED=yes
   PARTITIONS=( "$T/sda3:/:ext4:defaults:1::-F:yes" )
   ROOT=$T/sda3 BOOT=$T/sda3 SWAPFILE=/swapfile DONE_PARTITIONING=1
   S_OK=$GREEN L_OK= T_OK= STEP=6
@@ -562,6 +566,70 @@ answer /dev/sda express_mkpart yes
 partition_discs
 eq "canceled, /home closed: state" "7 <$GREEN> <$GREEN> <> <>" "$(state)"
 eq "canceled, /home closed: targets" "2 $T/sda2 $T/sda1" "${#PARTITIONS[@]} $ROOT $BOOT"
+
+# --------------------------------------------- arrays that aren't started
+# members on two disks, a spare, a partition that is gone already, and crypt0
+# and a volume on another disk that go with this one. md3 is started.
+pending()
+{
+  reset
+  encrypted
+  echo 'u1 far active /dev/lunar/far' >> "$T/lv"
+  echo '/dev/lunar/far /dev/mapper/lunar-far lvm' >> "$T/users"
+  RAIDARRAYS=( md0:1:/dev/sda1,/dev/sdb1:/dev/sda7 md1:5:/dev/mapper/crypt0,/dev/sdaa1,/dev/sdb2:/dev/sda
+    md2:1:/dev/lunar/far,/dev/lunar/home: md3:1:/dev/sda2,/dev/sdb3: md4:0:: )
+  echo 'md3 : active raid1 sda2[0] sdb3[1]' > "$MDSTAT"
+}
+BEFORE_RAID='md0:1:/dev/sda1,/dev/sdb1:/dev/sda7 md1:5:/dev/mapper/crypt0,/dev/sdaa1,/dev/sdb2:/dev/sda md2:1:/dev/lunar/far,/dev/lunar/home: md3:1:/dev/sda2,/dev/sdb3: md4:0::'
+AFTER_RAID='md0:1:/dev/sdb1: md1:5:/dev/sdaa1,/dev/sdb2: md2:1:: md3:1:/dev/sda2,/dev/sdb3: md4:0::'
+FORGOTTEN='msgbox: After partitioning /dev/sda, these are no longer in a RAID array: /dev/sda1 (md0), /dev/sda7 (md0), /dev/mapper/crypt0 (md1), /dev/sda (md1), /dev/lunar/far (md2) and /dev/lunar/home (md2). Add them again in step W if you still want them there.'
+raid_is()
+{ # DESCRIPTION RECORDS MESSAGES
+  local IFS=' '
+  eq "$1: records" "$2" "${RAIDARRAYS[*]}"
+  eq "$1: message" "$3" "$(grep 'RAID array' "$T/shown")"
+}
+for PROG_IS in cfdisk fdisk parted; do
+  pending
+  answer /dev/sda $PROG_IS yes yes
+  partition_discs
+  raid_is "arrays, $PROG_IS" "$AFTER_RAID" "$FORGOTTEN"
+  eq "arrays, $PROG_IS: rescan" "block_devices rescan" "$(calls | tail -n 1)"
+done
+for RESULT_IS in done failed failed_early cancel; do
+  pending
+  EXPRESS_RESULT=$RESULT_IS
+  answer /dev/sda express_mkpart yes
+  partition_discs
+  case $RESULT_IS in
+    done|failed) raid_is "arrays, guided, $RESULT_IS" "$AFTER_RAID" "$FORGOTTEN" ;;
+    *) raid_is "arrays, guided, $RESULT_IS" "$BEFORE_RAID" "" ;;
+  esac
+done
+for REPLIES in '/dev/sda|cfdisk|-' '/dev/sda|cfdisk|yes|-' '/dev/sda|express_mkpart|-'; do
+  pending
+  answer ${REPLIES//|/$'\t'}
+  partition_discs
+  raid_is "arrays, <$REPLIES>" "$BEFORE_RAID" ""
+done
+pending
+echo error > "$T/close"
+answer /dev/sda cfdisk yes yes
+partition_discs
+raid_is "arrays, closing fails" "$BEFORE_RAID" ""
+pending
+echo mounted > "$T/refuse"
+answer /dev/sda express_mkpart
+partition_discs
+raid_is "arrays, refused" "$BEFORE_RAID" ""
+
+# names that only look alike
+reset
+RAIDARRAYS=( md0:1:/dev/nvme0n1p1,/dev/nvme0n10,/dev/nvme0n10p1:/dev/nvme0n1 )
+raid_forget_disk /dev/nvme0n1 /dev/nvme0n1
+raid_is "arrays, NVMe" "md0:1:/dev/nvme0n10,/dev/nvme0n10p1:" \
+  "msgbox: After partitioning /dev/nvme0n1, these are no longer in a RAID array: /dev/nvme0n1p1 (md0) and /dev/nvme0n1 (md0). Add them again in step W if you still want them there."
+reset
 
 # ------------------------------------------------------------------ step M
 pick() { printf '%s\n' "$T/$1" "${@:2}"; }

@@ -45,6 +45,31 @@ Before erasing, the installer closes the volume groups and encrypted devices
 on the disk, after asking. It refuses a disk that is mounted, used as swap
 or part of a started RAID array.
 
+## Software RAID (step W)
+
+An array is only a list of disks until you choose "start" in W. For an array
+that isn't started:
+
+- Its members and spares are not available in M, Y and G. The same goes for a
+  disk with a member on it, and for partitions of a disk that is a member.
+  Remove the member in W to use it elsewhere.
+- W doesn't take what is selected in M, a disk with a selected partition on
+  it, or anything that holds LUKS or LVM. Erase that first: LUKS in step Y,
+  a volume group in step G, and what these don't list in a shell
+  (`wipefs -a DEVICE`).
+- W hides partitions with old RAID metadata. To reuse one, enter it under
+  "New".
+- Running a partitioning program on a disk (step P), or a guided layout that
+  starts to erase it, takes everything on that disk out of the array, also
+  when the same partitions exist again. A message lists them; add them again
+  in W.
+
+"start" checks the members once more, because a shell can change disks too.
+It refuses one that no longer exists, is selected in M, is mounted or used as
+swap, or holds LUKS or LVM.
+
+A started array can't be changed in W. Use it in Y, G or M like a partition.
+
 ## Encrypting (step Y)
 
 Y lists partitions, RAID arrays and logical volumes of at least 32 MB that

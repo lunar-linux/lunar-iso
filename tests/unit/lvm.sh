@@ -15,7 +15,7 @@ DIALOG="dlg
 --stdout"
 GB=1073741824
 
-for lib in dialogs storage filesystems lvm partitions; do
+for lib in dialogs storage discs filesystems lvm partitions; do
   . "$HERE/../../lunar-install/lib/$lib.lunar" || exit 1
 done
 
@@ -277,6 +277,16 @@ cat > "$T/users" << 'U'
 U
 PARTITIONS=( /dev/sda5:/:ext4:defaults:1::-F:yes )
 eq "candidates" $'/dev/sda1\n/dev/sda2\n/dev/md0\n/dev/mapper/crypt0' "$(lvm_candidates | cut -d: -f1)"
+
+# a whole disk, and something on it, in an array that isn't started
+RAIDARRAYS=( md0:1:/dev/sda2: md2:1:/dev/sdd:/dev/sda )
+MDSTAT=$T/mdstat
+printf '/dev/sda%s\n' '1 /dev/sda1 part' '1 /dev/sda disk' '2 /dev/sda2 part' | tr '\t' ' ' > "$T/stack"
+echo 'md0 : active raid1' > "$MDSTAT"
+eq "candidates, a disk in a pending array" $'/dev/sda2\n/dev/md0\n/dev/mapper/crypt0' "$(lvm_candidates | cut -d: -f1)"
+echo 'md2 : active raid1' > "$MDSTAT"
+eq "candidates, a partition in a pending array" $'/dev/sda1\n/dev/md0\n/dev/mapper/crypt0' "$(lvm_candidates | cut -d: -f1)"
+RAIDARRAYS=()
 
 # an opened LUKS device on a volume of the group itself
 lunar

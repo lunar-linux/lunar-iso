@@ -11,7 +11,7 @@ export IFS=$'\t\n'
 unset LC_ALL
 FAILED=0
 
-for lib in dialogs storage block_devices filesystems luks lvm partitions; do
+for lib in dialogs storage block_devices discs filesystems luks lvm partitions; do
   . "$HERE/../../lunar-install/lib/$lib.lunar" || exit 1
 done
 
@@ -29,12 +29,14 @@ eq()
 # blkid:  "NAME TYPE" lines, what blkid -p finds
 # lv:     "PATH active|off MISSING" lines, MISSING disks in its group
 # trim:   disks with TRIM
+# pv:     "DEV UUID NAME" lines, vg: "UUID:NAME:SIZE:FREE:MISSING:EXPORTED"
+# isluks: devices with LUKS that blkid doesn't report
 # sum:    the checksum of /proc/partitions
 # mdstat: /proc/mdstat, absent without the md driver
 reset()
 {
   local f
-  for f in calls tree fstype blkid lv trim; do : > "$T/$f"; done
+  for f in calls tree fstype blkid lv trim pv vg isluks; do : > "$T/$f"; done
   echo 1 > "$T/sum"
   rm -f "$T/mdstat"
   unset DEVICES PROC_PARTITIONS_MD5
@@ -107,6 +109,10 @@ lvs()
   echo '  WARNING: a warning of lvs' >&2
   awk '$2 == "active" && $3 == 0 { print "  " $1 }' "$T/lv"
 }
+
+pvs() { awk -v d="${*: -1}" -v f=$([[ $* == *vg_name* ]] && echo 3 || echo 2) '$1 == d { print "  " $f }' "$T/pv"; }
+vgs() { command grep "^${*: -1}:" <<< "$(sed 's/^/vg_uuid=/' "$T/vg")" | sed 's/^vg_uuid=/  /'; }
+cryptsetup() { [ "$1" == isLuks ] && command grep -qxF -- "$2" "$T/isluks"; }
 
 # like the real one it fails on dm and md devices
 hdparm()
@@ -521,6 +527,8 @@ $T/link-lv /dev/my-vg/my-lv
 /dev/odd /dev/odd"
 while IFS=' ' read -r NAME WANT; do
   for MENU in menu_get_partition menu_select_device; do
+    # step W refuses it, see below
+    [ "$MENU $NAME" != "menu_select_device /dev/sda2" ] || continue
     typed_model
     answer New "$NAME"
     $MENU > "$T/result"
@@ -569,6 +577,105 @@ while IFS=' ' read -r NAME WANT; do
     eq "step W, $NAME, $USE: message" "Device $WANT is already in use!" "$(cat "$T/shown")"
   done
 done <<< "$NAMES"
+
+# ------------------------------------------------- RAID that isn't started
+# sdb: LUKS on the whole disk; sdc1: old RAID metadata, sdc2: nothing blkid
+# reports, sdc3: empty; sdd: LVM on a partition; sde: empty
+raid_model()
+{
+  typed_model
+  cat >> "$T/tree" << 'TREE'
+- /dev/sdb disk
+- /dev/sdc disk
+/dev/sdc /dev/sdc1 part
+/dev/sdc /dev/sdc2 part
+/dev/sdc /dev/sdc3 part
+- /dev/sdd disk
+/dev/sdd /dev/sdd1 part
+- /dev/sde disk
+TREE
+  printf '%s\n' '/dev/sdb crypto_LUKS' '/dev/sdc1 linux_raid_member' '/dev/sdd1 LVM2_member' >> "$T/blkid"
+  echo '/dev/sda2 u1 my-vg' > "$T/pv"
+  echo 'u1:my-vg:0:0:0:' > "$T/vg"
+  RAIDARRAYS=( "md1:1::" )
+  echo 'md0 : active raid1 sda4[0]' > "$T/mdstat"
+  block_devices rescan
+}
+offered() { menu_list_devices | grep ^/dev/ | tr '\n' ' '; }
+SHELL_TEXT() { echo "$1 holds LVM data. Erase it in a shell first (wipefs -a $1)."; }
+Y_TEXT() { echo "$1 is encrypted (LUKS). Erase it in step Y first: unlock it, or encrypt it again if you don't have the passphrase, then choose Erase."; }
+
+raid_model
+eq "step W, offered" "/dev/sda3 /dev/sdc2 /dev/sdc3 /dev/sda /dev/sdb /dev/sdc /dev/sdd /dev/sde /dev/mapper/crypt0 /dev/md0 /dev/my-vg/my-lv " "$(offered)"
+PARTITIONS=( /dev/sdc3:/srv:ext4:defaults:2::-F:yes )
+block_devices rescan
+eq "step W, offered without the disk of a selected partition" "/dev/sda3 /dev/sdc2 /dev/sda /dev/sdb /dev/sdd /dev/sde /dev/mapper/crypt0 /dev/md0 /dev/my-vg/my-lv " "$(offered)"
+answer New /dev/sdc
+eq "step W, the disk of a selected partition" "" "$(menu_select_device)"
+eq "step W, the disk of a selected partition: message" "Device /dev/sdc is already in use!" "$(cat "$T/shown")"
+# the other way round
+PARTITIONS=( /dev/sdc:/srv:ext4:defaults:2::-F:yes )
+eq "step W, offered without partitions of a selected disk" "/dev/sda3 " "$(offered | grep -o '/dev/sd[ac][0-9] ')"
+PARTITIONS=()
+RAIDARRAYS=( "md1:1:/dev/sdc2:/dev/sde" )
+block_devices rescan
+eq "step W, offered without the disk of a member" "/dev/sda /dev/sdb /dev/sdd " "$(offered | grep -o '/dev/sd[a-e] ' | tr -d '\n')"
+
+while IFS='|' read -r NAME ANSWERS WANT TEXT; do
+  raid_model
+  echo /dev/sdc2 > "$T/isluks"
+  case $NAME in
+    incomplete) echo 'u1:my-vg:0:0:1:' > "$T/vg" ;;
+    exported)   echo 'u1:my-vg:0:0:0:exported' > "$T/vg" ;;
+  esac
+  answer ${ANSWERS//,/$'\t'}
+  eq "step W, $NAME" "$WANT" "$(menu_select_device)"
+  eq "step W, $NAME: message" "$TEXT" "$(cat "$T/shown")"
+done << ROWS
+locked or open LUKS|New,/dev/sda1||$(Y_TEXT /dev/sda1)
+LUKS that blkid doesn't report|New,/dev/sdc2||$(Y_TEXT /dev/sdc2)
+LUKS from the list|/dev/sdc2||$(Y_TEXT /dev/sdc2)
+LVM|New,/dev/sda2||/dev/sda2 is a disk of volume group my-vg. Delete the group in step G first, which erases all its volumes.
+incomplete|New,/dev/sda2||$(SHELL_TEXT /dev/sda2)
+exported|New,/dev/sda2||$(SHELL_TEXT /dev/sda2)
+LVM without a group|New,/dev/sdd1||$(SHELL_TEXT /dev/sdd1)
+a disk with LVM on it|/dev/sdd||/dev/sdd can't be used: $(SHELL_TEXT /dev/sdd1)
+LUKS on a disk|/dev/sdb||/dev/sdb is encrypted (LUKS). Erase it in a shell first (wipefs -a /dev/sdb).
+old RAID metadata|New,/dev/sdc1|/dev/sdc1|
+an empty disk|/dev/sde|/dev/sde|
+ROWS
+
+# step M: a member or spare, what is on one and what one is on
+while IFS='|' read -r RECORD NAME WANT; do
+  raid_model
+  RAIDARRAYS=( md0:1:/dev/sda4: "$RECORD" )
+  block_devices rescan
+  answer New "$NAME" -
+  menu_select_partitions
+  eq "step M, $NAME, $RECORD" "$WANT is used by RAID array md1. Remove it there first." "$(cat "$T/shown")"
+  eq "step M, $NAME, $RECORD: not selected" 0 ${#PARTITIONS[@]}
+done << ROWS
+md1:1:/dev/sda3:|/dev/sda3|/dev/sda3
+md1:1:/dev/sda3:|$T/link-part|/dev/sda3
+md1:1:/dev/sde:/dev/sda3|/dev/sda3|/dev/sda3
+md1:1:/dev/mapper/crypt0:|/dev/dm-0|/dev/mapper/crypt0
+md1:1:/dev/my-vg/my-lv:|$T/link-lv|/dev/my-vg/my-lv
+md1:1:/dev/sdc:|/dev/sdc3|/dev/sdc3
+md1:1:/dev/sdc3:|/dev/sdc|/dev/sdc
+ROWS
+# no member any more; an array that is started; a name that only starts alike
+for RECORD in md1:1:: md0:1:/dev/sda3: md1:1:/dev/sda33:; do
+  raid_model
+  RAIDARRAYS=( "$RECORD" )
+  answer New /dev/sda3 ext4 /srv -
+  menu_select_partitions
+  eq "step M, $RECORD" "/dev/sda3:/srv" "$(cut -d: -f1,2 <<< "${PARTITIONS[*]}")"
+done
+# selected all the same: it can be unassigned
+RAIDARRAYS=( md1:1:/dev/sda3: )
+answer /dev/sda3 -
+menu_select_partitions
+eq "step M, a selected member" 0 ${#PARTITIONS[@]}
 
 eq "questions without an answer" "" "$(cat "$T/unanswered" 2> /dev/null)"
 

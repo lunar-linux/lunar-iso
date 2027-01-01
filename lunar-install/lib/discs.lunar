@@ -45,6 +45,186 @@ list_raid_arrays()
 }
 
 
+# true when the array is in /proc/mdstat
+raid_started()
+{ # NAME
+  grep -qw "^$1" "${MDSTAT:-/proc/mdstat}" 2> /dev/null
+}
+
+
+# DEV, what is on it and what it is on
+raid_related()
+{ # DEV
+  {
+    echo "$1"
+    storage_names_on "$1"
+    storage_stack "$1" | cut -f1
+  } 2>> "$LOG" | awk '!seen[$0]++'
+}
+
+
+# The array that isn't started and has DEV as a member or spare, or something
+# on DEV or below it; nothing when there is none
+raid_pending()
+{ # DEV
+  local RECORD MEMBERS NAME NAMES=''
+  for RECORD in "${RAIDARRAYS[@]}"; do
+    MEMBERS=${RECORD#*:*:}
+    MEMBERS=${MEMBERS//:/,}
+    if [ -z "${MEMBERS//,/}" ] || raid_started "${RECORD%%:*}"; then
+      continue
+    fi
+    [ -n "$NAMES" ] || NAMES=$(raid_related "$1")
+    for NAME in $NAMES; do
+      if [[ ",$MEMBERS," == *",$NAME,"* ]]; then
+        echo "${RECORD%%:*}"
+        return
+      fi
+    done
+  done
+}
+
+
+# The message when DEV, or something on it or below it, is selected in step M;
+# nothing otherwise
+raid_selected()
+{ # DEV
+  local NAME MNT
+  [ ${#PARTITIONS[@]} != 0 ] || return 0
+  for NAME in $(raid_related "$1"); do
+    if MNT=$(lvm_mount_point "$NAME"); then
+      echo "$NAME is selected in step M${MNT:+ ($MNT)}. Unassign it there first."
+      return
+    fi
+  done
+}
+
+
+# The message when DEV, or something on it, holds LUKS or LVM; nothing
+# otherwise. Old RAID metadata is no reason: blkid reports it first, and only
+# a new array can reuse such a partition.
+raid_content()
+{ # DEV
+  local LINE NAME TYPE UUID RECORD GROUP MISSING EXPORTED
+  for LINE in $(storage_users "$1" 2>> "$LOG"); do
+    NAME=${LINE% *}
+    [ "${LINE##* }" != "lvm" ] || NAME=$(lvm_device_name "$NAME")
+    TYPE=$(blkid -p -s TYPE -o value "$NAME" 2> /dev/null)
+    UUID=$(lvm_group_of "$NAME")
+    # blkid prints nothing when there are signatures of two kinds
+    if [ -z "$TYPE" ] && cryptsetup isLuks "$NAME" 2> /dev/null; then
+      TYPE=crypto_LUKS
+    elif [ -z "$TYPE" ] && [ -n "$UUID" ]; then
+      TYPE=LVM2_member
+    fi
+    case $TYPE in
+      crypto_LUKS)
+        if [ "${LINE##* }" == "disk" ]; then
+          # not in the list of step Y
+          echo "$NAME is encrypted (LUKS). Erase it in a shell first (wipefs -a $NAME)."
+        else
+          echo "$NAME is encrypted (LUKS). Erase it in step Y first: unlock it, or encrypt it again if you don't have the passphrase, then choose Erase."
+        fi
+        return
+        ;;
+      LVM2_member)
+        RECORD=
+        [ -z "$UUID" ] || RECORD=$(lvm_groups "$UUID")
+        IFS=: read -r UUID GROUP _ _ MISSING EXPORTED <<< "$RECORD"
+        if [ -n "$GROUP" ] && [ -z "$(lvm_group_problem "$GROUP" "$MISSING" "$EXPORTED" "$UUID")" ]; then
+          echo "$NAME is a disk of volume group $GROUP. Delete the group in step G first, which erases all its volumes."
+        else
+          # step G doesn't show it, or can't delete the group
+          echo "$NAME holds LVM data. Erase it in a shell first (wipefs -a $NAME)."
+        fi
+        return
+        ;;
+    esac
+  done
+}
+
+
+# a message about something on or below DEV, with DEV in it
+raid_name_member()
+{ # DEV MESSAGE
+  case $2 in
+    ''|"$1 "*) echo "$2" ;;
+    *) echo "$1 can't be used: $2" ;;
+  esac
+}
+
+
+# why an array can't be created on DEV, or nothing
+raid_member_problem()
+{ # DEV
+  local LIST PROBLEM
+  if [ ! -b "$1" ]; then
+    echo "$1 no longer exists. Remove it from the array."
+    return
+  fi
+  if ! LIST=$(lsblk -rnpo NAME,TYPE,MOUNTPOINTS "$1" 2>> "$LOG"); then
+    echo "$1 could not be read. The full output is in $LOG."
+    return
+  fi
+  PROBLEM=$(raid_selected "$1")
+  [ -n "$PROBLEM" ] || PROBLEM=$(storage_in_use "$LIST")
+  [ -n "$PROBLEM" ] || PROBLEM=$(raid_content "$1")
+  raid_name_member "$1" "$PROBLEM"
+}
+
+
+# What raid_forget_disk needs to know of DISK before it changes: all names on
+# it, also the volumes elsewhere of groups that have a disk on it.
+raid_names_on()
+{ # DISK
+  local DEVS=( "$1" ) N NAME UUID FOUND=''
+  [ ${#RAIDARRAYS[@]} != 0 ] || return 0
+  echo "$1"
+  for (( N=0 ; N<${#DEVS[@]} ; N++ )); do
+    for NAME in $(storage_names_on "${DEVS[$N]}" 2>> "$LOG"); do
+      echo "$NAME"
+      UUID=$(lvm_group_of "$NAME")
+      if [ -n "$UUID" ] && [[ $FOUND != *"$UUID"* ]]; then
+        FOUND+=" $UUID"
+        DEVS+=( $(lvm_volumes "$UUID" | awk -F: '$4 == "active" && $5 != "" { print $5 }') )
+      fi
+    done
+  done
+}
+
+
+# After DISK was partitioned: a path that was on it can be something else now,
+# so take it out of the arrays that aren't started. Rescan afterwards.
+raid_forget_disk()
+{ # DISK NAMES
+  local N RECORD NAME LEVEL MEMBERS SPARES LIST KEPT DEV PREFIX GONE=()
+  PREFIX=$(part_dev "$1" '')
+  for (( N=0 ; N<${#RAIDARRAYS[@]} ; N++ )); do
+    IFS=: read -r NAME LEVEL MEMBERS SPARES <<< "${RAIDARRAYS[$N]}"
+    if raid_started "$NAME"; then
+      continue
+    fi
+    RECORD=$NAME:$LEVEL
+    for LIST in "$MEMBERS" "$SPARES"; do
+      KEPT=
+      for DEV in $(tr ',' '\n' <<< "$LIST"); do
+        # by its name also one that was gone before
+        if grep -qxF -- "$DEV" <<< "$2" || [[ $DEV =~ ^"$PREFIX"[0-9]+$ ]]; then
+          GONE+=( "$DEV ($NAME)" )
+        else
+          KEPT+=${KEPT:+,}$DEV
+        fi
+      done
+      RECORD+=:$KEPT
+    done
+    RAIDARRAYS[$N]=$RECORD
+  done
+  if [ ${#GONE[@]} != 0 ]; then
+    msgbox "After partitioning $1, these are no longer in a RAID array: $(partition_join "${GONE[@]}"). Add them again in step W if you still want them there."
+  fi
+}
+
+
 raid_setup()
 {
   # raid array record looks like:
@@ -110,6 +290,14 @@ raid_setup()
             if [ -z "$METADATA" ]; then
               continue
             fi
+            # a shell can have changed the disks
+            for DISC in $(echo "$DISCS,$SPARE" | tr ',' '\t'); do
+              PROBLEM=$(raid_member_problem "$DISC")
+              if [ -n "$PROBLEM" ]; then
+                msgbox "RAID array $ARRAYNAME was not started: $PROBLEM"
+                continue 2
+              fi
+            done
             # mdadm doesn't load the md driver itself
             modprobe md_mod >> $LOG 2>&1
             # create and start the array here in a single step

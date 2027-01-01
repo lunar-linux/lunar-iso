@@ -272,6 +272,41 @@ storage_users()
 }
 
 
+# the names storage_users prints, /dev/VG/LV for a volume
+storage_names_on()
+{ # DEV
+  local LINE
+  for LINE in $(storage_users "$1"); do
+    if [ "${LINE##* }" == "lvm" ]; then
+      lvm_device_name "${LINE% *}"
+    else
+      echo "${LINE% *}"
+    fi
+  done
+}
+
+
+# What is mounted or used as swap in LIST, the lines of
+# "lsblk -rnpo NAME,TYPE,MOUNTPOINTS", as a message; nothing when nothing is.
+storage_in_use()
+{ # LIST
+  local IN_USE POINT NAME TYPE
+  # Several mount points of a device are separated by \x0a. The deepest one is
+  # named, since those above it can't be unmounted before; swap only without any.
+  IN_USE=$(awk '{ n = split($3, points, /\\x0a/)
+                  for (i = 1; i <= n; i++) print points[i], $1, $2 }' <<< "$1" | LC_ALL=C sort -r)
+  IN_USE=$(grep -m1 '^/' <<< "$IN_USE" || grep -m1 -F '[SWAP]' <<< "$IN_USE")
+  [ -n "$IN_USE" ] || return 0
+  IFS=' ' read -r POINT NAME TYPE <<< "$IN_USE"
+  [ "$TYPE" != "lvm" ] || NAME=$(lvm_device_name "$NAME")
+  if [ "$POINT" == "[SWAP]" ]; then
+    echo "$NAME is used as swap. Turn it off first (swapoff $NAME)."
+  else
+    echo "$NAME is mounted on $(printf %b "$POINT"). Unmount it first."
+  fi
+}
+
+
 # After a failure the rest stays closed, also volumes on other disks: the
 # caller must rescan and activate the complete groups again.
 storage_close_disk()

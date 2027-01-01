@@ -355,6 +355,28 @@ done
 eq "the locked state is the one at the start" "$(printf '%s_OK="\\\\Z1"\n' L S T)" \
   "$(grep -oE '\b[LST]_OK="\\\\Z1"' "$HERE/../../lunar-install/lib/installer.lunar")"
 
+# ------------------------------------------------ ERASED, for step P and RAID
+while IFS='|' read -r what file line want; do
+  reset
+  [ -z "$file" ] || echo "$line" > "$T/$file"
+  echo '/dev/mapper/crypt0 crypt' > "$T/open"
+  ERASED=
+  start standard
+  eq "ERASED, $what" "$want" "$ERASED"
+done << ROWS
+done|||yes
+the first command fails|fail|wipefs -a $DISK|yes
+a later command fails|fail|partprobe $DISK|yes
+closing fails|fail|cryptsetup close crypt0|
+mounted|mounts|$DISK /mnt|
+mounted during the questions|late|mounts $DISK /mnt|
+ROWS
+reset
+ERASED=
+answer standard -
+express_mkpart "$DISK"
+eq "ERASED, canceled" "" "$ERASED"
+
 # ------------------------------------------------------------------ cancel
 canceled()
 { # DESCRIPTION ANSWERS...
