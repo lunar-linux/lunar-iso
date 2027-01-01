@@ -310,12 +310,21 @@ class Term:
         self.text += re.sub(r'\s+', ' ', chunk.decode('latin-1'))
         return True
 
+    def settle(self):
+        """Read until the box on the screen is complete: at least 0.7 seconds,
+        then until nothing comes for 0.2. Sleeping instead loses most of the
+        box: qemu sends single bytes, and the socket is full after 278"""
+        start = time.time()
+        while time.time() - start < 0.7:
+            self._read(0.1)
+        while time.time() - start < 5 and self._read(0.2):
+            pass
+
     def check_unwanted(self):
         shown = self.screen.dialog()
         for u in self.unwanted:
             if u in shown:
-                time.sleep(0.7)         # the rest of the box
-                self._read(0)
+                self.settle()           # the rest of the box
                 die("the installer shows '%s': %s" % (u, self.screen.dialog()[:900]))
 
     def see(self, want, timeout=60, fail=()):
@@ -332,9 +341,8 @@ class Term:
             hits = [w for w in want if w in shown]
             if hits:
                 print("driver: %4ds saw '%s'" % (time.time() - START, hits[0]), flush=True)
-                time.sleep(0.7)         # let dialog finish drawing
-                self._read(0)
                 self.drawn = self.screen.clears
+                self.settle()
                 self.pos = len(self.text)
                 return hits[0]
             left = deadline - time.time()
@@ -407,9 +415,8 @@ class Term:
                 idx, w = min(hits)
                 self.pos += idx + len(w)
                 print("driver: %4ds saw '%s'" % (time.time() - START, w), flush=True)
-                time.sleep(0.7)     # let dialog finish drawing
-                self._read(0)
                 self.drawn = self.screen.clears
+                self.settle()
                 return w
             now = time.time()
             if now >= report:
