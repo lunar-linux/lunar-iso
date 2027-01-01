@@ -144,7 +144,7 @@ partition_remember()
 # their path is another device now: step T would format that one. Without
 # IDENTITIES the records are new.
 partition_restore()
-{
+{ # [WHY_GONE]
   local UUID SELECT='' N DEV KEPT=() GONE=() HAD_SWAP=$SWAP_ENABLED
   udevadm settle > /dev/null 2>&1
   for UUID in $ACTIVE; do
@@ -182,7 +182,7 @@ partition_restore()
   # not init: the content can change without a change in /proc/partitions
   block_devices rescan
   if [ ${#GONE[@]} != 0 ]; then
-    msgbox "Closed and no longer selected in step M: $(partition_join "${GONE[@]}")."
+    msgbox "${1:-Closed and} no longer selected in step M: $(partition_join "${GONE[@]}")."
   fi
 }
 
@@ -300,7 +300,9 @@ check_partition()
 
 menu_select_partitions()
 {
-  local PART N MNTPNT FSYS MNT_OPTS FSCK_PASS CHECK FORCE FORMAT
+  local PART N MNTPNT FSYS MNT_OPTS FSCK_PASS CHECK FORCE FORMAT ACTIVE='' IDENTITIES=()
+  # a shell can have renamed or closed devices: list what is there now
+  partition_restore "No longer there, so"
   while true; do
     PART=$(menu_get_partition)
     # Exit pressed - leave the menu and go back up a level

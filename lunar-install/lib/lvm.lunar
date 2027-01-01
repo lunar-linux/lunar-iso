@@ -78,6 +78,34 @@ lvm_group_exists()
 }
 
 
+# UUID of another group with the same name, or nothing
+lvm_same_name()
+{ # GROUP_UUID
+  lvm_groups | awk -F: -v uuid="$1" '
+    { name[$1] = $2 }
+    END { for (other in name) if (other != uuid && name[other] == name[uuid]) { print other; exit } }'
+}
+
+
+# What is wrong with two groups of the same name, and how to rename one. LVM's
+# activation at boot goes by the name.
+lvm_same_name_text()
+{ # UUID UUID_TO_RENAME
+  local NAME DISKS OTHER
+  NAME=$(lvm_groups "$1" | cut -d: -f2)
+  DISKS=$(partition_join $(lvm_disks "$1" | cut -d: -f1))
+  OTHER=$(partition_join $(lvm_disks "$2" | cut -d: -f1))
+  echo "There is more than one volume group called $NAME: one on ${DISKS:-a missing disk}, another on ${OTHER:-a missing disk}. At boot LVM may activate only one of them, and the new system then doesn't start.
+
+To rename the one on ${OTHER:-a missing disk}, open a shell from \"Settings\" (the second button of the main menu, \"Temporarily run a shell\") and type this, with a name of your choice for NEWNAME:
+
+vgrename $2 NEWNAME
+vgchange -ay NEWNAME
+
+Then select its volumes in step M (again)."
+}
+
+
 # The mount point DEV has in step M, which can be empty; fails when DEV isn't
 # selected. Step M also takes a name typed by hand, such as /dev/dm-0 or a link.
 lvm_mount_point()

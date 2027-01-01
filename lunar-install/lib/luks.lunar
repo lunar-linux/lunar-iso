@@ -234,7 +234,7 @@ luks_encrypt()
 
 luks_unlock()
 { # DEV
-  local TEXT=$PASSPHRASE STORED=$PASSPHRASE OUTPUT STATUS
+  local TEXT=$PASSPHRASE STORED=$PASSPHRASE OUTPUT STATUS UUID OTHER
   while true; do
     if [ -z "$STORED" ]; then
       TEXT=$($DIALOG --insecure --passwordbox "Passphrase for $1:" 0 0) || return
@@ -260,7 +260,16 @@ luks_unlock()
   fi
   block_devices rescan
   # luks_open prints the name last
-  msgbox "$1 is open as /dev/mapper/${OUTPUT##*$'\n'}."
+  TEXT="$1 is open as /dev/mapper/${OUTPUT##*$'\n'}."
+  UUID=$(lvm_group_of "/dev/mapper/${OUTPUT##*$'\n'}")
+  [ -z "$UUID" ] || OTHER=$(lvm_same_name "$UUID")
+  if [ -n "$OTHER" ]; then
+    $DIALOG --cr-wrap --msgbox "$TEXT
+
+$(lvm_same_name_text "$OTHER" "$UUID")" 0 0
+  else
+    msgbox "$TEXT"
+  fi
 }
 
 

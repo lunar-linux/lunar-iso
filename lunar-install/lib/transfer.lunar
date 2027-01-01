@@ -47,7 +47,15 @@ Nothing has been installed. Change the partitions (step P) or the filesystems an
 
 transfer()
 {
-  local PROBLEM OUTPUT CONFIG_PROBLEMS
+  local PROBLEM OUTPUT CONFIG_PROBLEMS RECORD DEV MNT
+  # a shell can have renamed or closed it
+  for RECORD in "${PARTITIONS[@]}"; do
+    IFS=: read -r DEV MNT _ <<< "$RECORD"
+    if [ ! -e "$DEV" ]; then
+      msgbox "$DEV, selected for $MNT, is no longer there. Nothing was installed. Select the device again in step M."
+      return
+    fi
+  done
   PROBLEM=$(boot_fs_problem)
   if [ -n "$PROBLEM" ]; then
     msgbox "$PROBLEM
@@ -57,6 +65,12 @@ If you install now, the new system will not boot. Go back to step M (filesystems
     if ! $DIALOG --defaultno --yesno "The new system will not boot from these partitions. Install anyway?" 9 60; then
       return
     fi
+  fi
+  PROBLEM=$(group_name_problem)
+  if [ -n "$PROBLEM" ] && ! $DIALOG --cr-wrap --defaultno --yesno "$PROBLEM
+
+Install anyway?" 0 0; then
+    return
   fi
   PROBLEM=$(swap_problem)
   if [ -n "$PROBLEM" ] && ! $DIALOG --defaultno --yesno "$PROBLEM" 9 60; then

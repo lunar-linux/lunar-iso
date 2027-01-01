@@ -49,6 +49,34 @@ swap_problem()
 }
 
 
+# group_name_problem - print the warning about a volume group in use that has
+# the same name as another one, or nothing
+group_name_problem()
+{
+  local P DEV MNT NAME UUID OTHER USED=''
+
+  for P in "${PARTITIONS[@]}"; do
+    IFS=: read -r DEV MNT _ <<< "$P"
+    for NAME in $(storage_stack "$DEV" 2> /dev/null | cut -f1); do
+      UUID=$(lvm_group_of "$NAME")
+      if [ -n "$UUID" ] && [ "$MNT" == "/" ]; then
+        # first: the other one is to be renamed
+        USED=$UUID$'\n'$USED
+      elif [ -n "$UUID" ]; then
+        USED+=$UUID$'\n'
+      fi
+    done
+  done
+  for UUID in $USED; do
+    OTHER=$(lvm_same_name "$UUID")
+    if [ -n "$OTHER" ]; then
+      lvm_same_name_text "$UUID" "$OTHER"
+      return
+    fi
+  done
+}
+
+
 # storage_trim STACK - true when every disk in STACK (what storage_stack
 # prints) supports TRIM. Not hdparm: it can't ask NVMe disks.
 storage_trim()
