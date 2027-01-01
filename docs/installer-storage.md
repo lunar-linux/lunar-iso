@@ -50,8 +50,10 @@ or part of a started RAID array.
 Y lists partitions, RAID arrays and logical volumes of at least 32 MB that
 can be encrypted, unlocked or closed:
 
-- **Not encrypted**: encrypt it. This erases its content. The new device is
-  opened as `/dev/mapper/cryptN`.
+- **Not encrypted**: encrypt it. Its content is lost, but the old data is
+  not overwritten: parts of it can stay readable on the disk until new data
+  replaces it. This is also true for the encrypted guided layouts. The new
+  device is opened as `/dev/mapper/cryptN`.
 - **Locked**: unlock it and keep the data, or encrypt it again.
 - **Open**: close it, or remove the encryption and the data. Both are
   refused while a volume group, step M or a RAID array uses it.
@@ -73,11 +75,27 @@ G lists the volume groups. You can:
 
 G warns before it mixes encrypted and unencrypted disks in one group. It
 doesn't resize volumes or take a disk out of a group: use `lvresize` or
-`vgreduce` in the shell. It doesn't change a group with a missing disk, or
-an exported one.
+`vgreduce` in the shell. It doesn't change a group with a missing disk, an
+exported one, or one with a volume that has unusual characters in its name.
 
 A new volume has no filesystem. Select it in step M, as root, as another
 mount point or as swap.
+
+### Two groups with the same name
+
+This happens when a disk from an older install also has a group `lunar`,
+for example to keep its `/home`. At boot LVM may activate only one of them.
+The installer warns when such a disk is unlocked and again in step T, and
+shows the command to rename one, by its UUID:
+
+```sh
+vgrename UUID NEWNAME
+vgchange -ay NEWNAME
+```
+
+After leaving the shell, select the volumes in step M again under the new
+name. A selected device that changed or is gone is dropped from the
+selection.
 
 ## /boot and boot loaders
 
