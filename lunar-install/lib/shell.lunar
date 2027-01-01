@@ -16,10 +16,16 @@
 
 shell()
 {
+  local ACTIVE IDENTITIES=()
+  partition_remember
+  # only compare: activate nothing
+  ACTIVE=
   echo "Press CTRL-D or type exit to return to the installer"
   (
     cd
     SHELL=/bin/bash HOME=/root /bin/bash -ls
   )
+  # a selected name can be another device now, such as after a vgrename
+  partition_restore "Changed or no longer there, so"
 }
 

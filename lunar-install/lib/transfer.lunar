@@ -47,7 +47,15 @@ Nothing has been installed. Change the partitions (step P) or the filesystems an
 
 transfer()
 {
-  local PROBLEM OUTPUT CONFIG_PROBLEMS
+  local PROBLEM OUTPUT CONFIG_PROBLEMS RECORD DEV MNT
+  # a shell can have renamed or closed it
+  for RECORD in "${PARTITIONS[@]}"; do
+    IFS=: read -r DEV MNT _ <<< "$RECORD"
+    if [ ! -e "$DEV" ]; then
+      msgbox "$DEV, selected for $MNT, is no longer there. Nothing was installed. Select the device again in step M."
+      return
+    fi
+  done
   PROBLEM=$(boot_fs_problem)
   if [ -n "$PROBLEM" ]; then
     msgbox "$PROBLEM
@@ -58,9 +66,23 @@ If you install now, the new system will not boot. Go back to step M (filesystems
       return
     fi
   fi
+  PROBLEM=$(group_name_problem)
+  if [ -n "$PROBLEM" ] && ! $DIALOG --cr-wrap --defaultno --yesno "$PROBLEM
+
+Install anyway?" 0 0; then
+    return
+  fi
   PROBLEM=$(swap_problem)
   if [ -n "$PROBLEM" ] && ! $DIALOG --defaultno --yesno "$PROBLEM" 9 60; then
     return
+  fi
+  # / or /boot changed after step L, or the question was cancelled there
+  if [ "$BOOTLOADER" == "grub2" ] && ! uefi_boot && [ -z "$MBR" ]; then
+    ask_grub2_disc
+    if [ -z "$MBR" ]; then
+      msgbox "No disk was chosen for grub2, so nothing was installed. Choose step T again, or pick another boot loader in step L."
+      return
+    fi
   fi
   msgbox "You should now be ready to install Lunar Linux to your system. Lunar Linux will now create filesystems if needed, make a swapfile if it was selected, and install all Lunar Linux packages to the newly setup system. Make sure you are done with partitioning and filesystem selection."
   if confirm "Are you ready to install lunar?" ;  then
@@ -206,6 +228,9 @@ Installation will continue. The full output is in $LOG."
     fi
     T_OK=\\Z2
     O_OK=
+    # not needed any more. Step C has nothing to warn about either: the new
+    # system has its keymap already
+    unset PASSPHRASE PASSPHRASE_KEYMAP
 
     install_bootloader &&
     install_kernels

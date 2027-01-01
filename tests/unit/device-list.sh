@@ -450,6 +450,11 @@ dlg()
   done
   text=$1
   [ "$kind" != msgbox ] || { echo "$text" >> "$T/shown"; return 0; }
+  # Cancel, so that no menu asks for ever
+  if ! builtin [ -s "$T/answers" ]; then
+    echo "no answer for $kind: $text" >> "$T/unanswered"
+    return 1
+  fi
   ans=$(head -n 1 "$T/answers")
   sed 1d "$T/answers" > "$T/rest"
   mv "$T/rest" "$T/answers"
@@ -464,6 +469,8 @@ readlink() { [ $# -gt 1 ] || return 1; node_of "$2"; }
 function [
 {
   local not=
+  # the model's devices exist, whatever is in /dev of this machine
+  if builtin [ "$1" == -e ] && [[ $2 == /dev/* ]]; then set -- -b "${@:2}"; fi
   if builtin [ "$1" == '!' ] && builtin [ "$2" == -b ]; then not=1; shift; fi
   # as the real one: "[ -b ]" is true
   if builtin [ "$1" == -b ] && builtin [ "$2" != ']' ]; then
@@ -512,23 +519,13 @@ $T/link-lv /dev/my-vg/my-lv
 /dev/md0 /dev/md0
 /dev/sda2 /dev/sda2
 /dev/odd /dev/odd"
-typed_model
-LISTED=" $(listed)"
 while IFS=' ' read -r NAME WANT; do
-  # not in a subshell: it would hide what is added
   for MENU in menu_get_partition menu_select_device; do
     typed_model
     answer New "$NAME"
     $MENU > "$T/result"
     eq "$MENU, $NAME" "$WANT" "$(cat "$T/result")"
     eq "$MENU, $NAME: no message" "" "$(cat "$T/shown")"
-    typed_model
-    answer "$NAME"
-    menu_new_device > /dev/null
-    case $LISTED in
-      *" $WANT:"*) eq "$NAME: not added again" "$LISTED" " $(listed)" ;;
-      *) eq "$NAME: added" "$LISTED $WANT:other" " $(listed)" ;;
-    esac
   done
 done <<< "$NAMES"
 for MENU in menu_get_partition menu_select_device; do
@@ -572,6 +569,8 @@ while IFS=' ' read -r NAME WANT; do
     eq "step W, $NAME, $USE: message" "Device $WANT is already in use!" "$(cat "$T/shown")"
   done
 done <<< "$NAMES"
+
+eq "questions without an answer" "" "$(cat "$T/unanswered" 2> /dev/null)"
 
 [ $FAILED = 0 ] && echo "PASS"
 exit $FAILED

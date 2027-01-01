@@ -106,7 +106,7 @@ express_confirm()
       ;;
   esac
   if [ -n "$MARK" ]; then
-    TEXT+="\n\nIf you forget the passphrase, your data cannot be recovered."
+    TEXT+="\n\n$(luks_notes)"
   fi
   $DIALOG --yesno "$TEXT" 0 0
 }
@@ -157,7 +157,7 @@ express_check_disk()
   for LINE in $(storage_users "$DISK" 2>> "$LOG"); do
     VG=$(lvm_group_of "${LINE% *}")
     [ -n "$VG" ] || continue
-    for LV in $(lvs --noheadings -o lv_path -S "vg_uuid=$VG && lv_active=active" 2>> "$LOG" | tr -d ' '); do
+    for LV in $(lvs -qq --noheadings -o lv_path -S "vg_uuid=$VG && lv_active=active" 2>> "$LOG" | tr -d ' '); do
       LIST+=$'\n'$(lsblk -rnpo NAME,TYPE,MOUNTPOINTS "$LV" 2>> "$LOG")
     done
   done
@@ -314,11 +314,9 @@ express_failed()
 { # WHAT
   block_devices rescan
   unset DONE_PARTITIONING
-  S_OK=\\Z1
-  L_OK=\\Z1
-  T_OK=\\Z1
+  partition_clear_selection
   STEP=3
-  luks_failed "$1" "$OUTPUT"
+  storage_failed "$1" "$OUTPUT"
 }
 
 
@@ -342,7 +340,7 @@ express_mkpart()
 
   if ! OUTPUT=$(blockdev --getsize64 "$DISK" 2>&1); then
     luks_log "$OUTPUT"
-    luks_failed "Reading the size of $DISK" "$OUTPUT"
+    storage_failed "Reading the size of $DISK" "$OUTPUT"
     return 1
   fi
   DISK_BYTES=$OUTPUT
@@ -376,7 +374,7 @@ express_mkpart()
     return 1
   fi
 
-  unset PARTITIONS ROOT BOOT SWAPFILE SWAPSIZE SWAP_ENABLED
+  unset PARTITIONS ROOT BOOT MBR SWAPFILE SWAPSIZE SWAP_ENABLED
   # again, before anything is closed or wiped: the questions can take a while
   if ! express_run express_check_disk; then
     express_failed "Partitioning $DISK"

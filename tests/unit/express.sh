@@ -19,7 +19,7 @@ DISK=$T/sda
 GB=1073741824
 PW=' lunar 123 '
 
-for lib in dialogs storage filesystems luks lvm target express_mkpart; do
+for lib in dialogs storage filesystems luks lvm target partitions express_mkpart; do
   . "$HERE/../../lunar-install/lib/$lib.lunar" || exit 1
 done
 
@@ -135,7 +135,7 @@ pvs()
 {
   case $* in
     *-S*) awk -v u="${*: -1}" '"vg_uuid=" $2 == u { print "  " $1 ":1" }' "$T/pv" ;;
-    *) awk -v d="${*: -1}" -v f="$3" '$1 == d { print "  " (f == "vg_name" ? $3 : $2) }' "$T/pv" ;;
+    *) awk -v d="${*: -1}" -v f="$4" '$1 == d { print "  " (f == "vg_name" ? $3 : $2) }' "$T/pv" ;;
   esac
 }
 lsblk()
@@ -434,7 +434,7 @@ express_mkpart "$DISK"; eq "1 GB available: no size question" 0 $?
 eq "1 GB available: root" "lvcreate -y -W y --devices DIR/sda3 -l 100%FREE -n root lunar" "$(changes | tail -n 1)"
 
 # ----------------------------------------------------------------- summary
-FORGET='\n\nIf you forget the passphrase, your data cannot be recovered.'
+FORGET='\n\nOld data is not overwritten: parts of it can stay readable until new data replaces it.\n\nIf you forget the passphrase, your data cannot be recovered.'
 FREE='\n\n111.0 GB stays free in volume group lunar for more volumes (step G).'
 summary()
 { # LAYOUT SIZE LINES

@@ -260,7 +260,7 @@ no_secret()
 Y='menu: Encrypt a partition or volume | '
 PW1='passwordbox: Passphrase for the encryption (at least 8 characters):'
 PW2='passwordbox: Enter the passphrase again:'
-FORGET='If you forget the passphrase, your data cannot be recovered.'
+FORGET='Old data is not overwritten: parts of it can stay readable until new data replaces it. If you forget the passphrase, your data cannot be recovered.'
 SHORT='msgbox: Use at least 8 characters.'
 CHARS='msgbox: Use only unaccented letters, digits, spaces and symbols.'
 MISMATCH='msgbox: Passphrases did not match, please enter them again.'

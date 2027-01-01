@@ -55,18 +55,6 @@ luks_log()
 }
 
 
-luks_failed()
-{ # WHAT OUTPUT [NOTE]
-  $DIALOG --cr-wrap --msgbox "$1 failed:
-
-$(tail -n 8 <<< "$2")
-
-The full output is in $LOG.${3:+
-
-$3}" 0 0
-}
-
-
 # the name DEV is open as, or nothing
 luks_name_on()
 { # DEV
@@ -157,7 +145,7 @@ luks_list_candidates()
       $_lsblk NAME,TYPE "$ARRAY" | grep -qE "^${ARRAY}p?[0-9]+ part$" || echo "$ARRAY"
     done
     if grep -q " lvm$" <<< "$LIST"; then
-      lvs --noheadings -o lv_path -S "lv_active=active && vg_missing_pv_count=0" 2>> "$LOG" | tr -d ' ' | grep .
+      storage_volumes
     fi
   } | cut -d' ' -f1 | awk '!seen[$0]++'
 }
@@ -190,6 +178,13 @@ luks_list_devices()
 }
 
 
+# what to know before encrypting, for the end of a question
+luks_notes()
+{
+  printf '%s' "Old data is not overwritten: parts of it can stay readable until new data replaces it.\n\nIf you forget the passphrase, your data cannot be recovered."
+}
+
+
 luks_encrypt()
 { # DEV
   local TYPE ARTICLE=a QUESTION OUTPUT STATUS
@@ -211,7 +206,7 @@ luks_encrypt()
       ;;
   esac
   # not confirm: it answers No by itself when confirmations are off
-  $DIALOG --defaultno --yesno "$QUESTION\n\nIf you forget the passphrase, your data cannot be recovered." 0 0 || return
+  $DIALOG --defaultno --yesno "$QUESTION\n\n$(luks_notes)" 0 0 || return
   ask_passphrase || return
 
   OUTPUT=$(printf %s "$PASSPHRASE" | luks_format "$1" 2>&1)
@@ -224,7 +219,7 @@ luks_encrypt()
   fi
   block_devices rescan
   if [ $STATUS != 0 ]; then
-    luks_failed "Encrypting $1" "$OUTPUT"
+    storage_failed "Encrypting $1" "$OUTPUT"
     return 1
   fi
   # luks_open prints the name last
@@ -234,7 +229,7 @@ luks_encrypt()
 
 luks_unlock()
 { # DEV
-  local TEXT=$PASSPHRASE STORED=$PASSPHRASE OUTPUT STATUS
+  local TEXT=$PASSPHRASE STORED=$PASSPHRASE OUTPUT STATUS REPORT UUID OTHER
   while true; do
     if [ -z "$STORED" ]; then
       TEXT=$($DIALOG --insecure --passwordbox "Passphrase for $1:" 0 0) || return
@@ -246,7 +241,7 @@ luks_unlock()
       break
     # cryptsetup has another status for an empty passphrase
     elif [ $STATUS != 2 ] && [ -n "$TEXT" ]; then
-      luks_failed "Opening $1" "$OUTPUT"
+      storage_failed "Opening $1" "$OUTPUT"
       return 1
     elif [ -z "$STORED" ]; then
       msgbox "Wrong passphrase, try again."
@@ -260,7 +255,19 @@ luks_unlock()
   fi
   block_devices rescan
   # luks_open prints the name last
-  msgbox "$1 is open as /dev/mapper/${OUTPUT##*$'\n'}."
+  TEXT="$1 is open as /dev/mapper/${OUTPUT##*$'\n'}."
+  # what luks_open reports about the group on it
+  REPORT=$(grep -E '^(Volume group .* is incomplete,|Not all volumes of volume group )' <<< "$OUTPUT")
+  TEXT+=${REPORT:+$'\n\n'$REPORT}
+  UUID=$(lvm_group_of "/dev/mapper/${OUTPUT##*$'\n'}")
+  [ -z "$UUID" ] || OTHER=$(lvm_same_name "$UUID")
+  if [ -n "$OTHER" ]; then
+    $DIALOG --cr-wrap --msgbox "$TEXT
+
+$(lvm_same_name_text "$OTHER" "$UUID")" 0 0
+  else
+    msgbox "$TEXT"
+  fi
 }
 
 
@@ -298,7 +305,7 @@ luks_open_menu()
   STATUS=$?
   luks_log "$OUTPUT"
   block_devices rescan
-  [ $STATUS == 0 ] || luks_failed "$WHAT" "$OUTPUT"
+  [ $STATUS == 0 ] || storage_failed "$WHAT" "$OUTPUT"
 }
 
 

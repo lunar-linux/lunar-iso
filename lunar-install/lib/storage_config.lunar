@@ -49,6 +49,34 @@ swap_problem()
 }
 
 
+# group_name_problem - print the warning about a volume group in use that has
+# the same name as another one, or nothing
+group_name_problem()
+{
+  local P DEV MNT NAME UUID OTHER USED=''
+
+  for P in "${PARTITIONS[@]}"; do
+    IFS=: read -r DEV MNT _ <<< "$P"
+    for NAME in $(storage_stack "$DEV" 2> /dev/null | cut -f1); do
+      UUID=$(lvm_group_of "$NAME")
+      if [ -n "$UUID" ] && [ "$MNT" == "/" ]; then
+        # first: the other one is to be renamed
+        USED=$UUID$'\n'$USED
+      elif [ -n "$UUID" ]; then
+        USED+=$UUID$'\n'
+      fi
+    done
+  done
+  for UUID in $USED; do
+    OTHER=$(lvm_same_name "$UUID")
+    if [ -n "$OTHER" ]; then
+      lvm_same_name_text "$UUID" "$OTHER"
+      return
+    fi
+  done
+}
+
+
 # storage_trim STACK - true when every disk in STACK (what storage_stack
 # prints) supports TRIM. Not hdparm: it can't ask NVMe disks.
 storage_trim()
@@ -117,7 +145,7 @@ storage_write_config()
       fi
       VGS+=" $VG"
       # a missing disk is listed as [unknown]
-      for DEV in $(pvs --noheadings -o pv_name -S "vg_uuid=$VG" | tr -d ' ' | grep '^/dev/'); do
+      for DEV in $(pvs -qq --noheadings -o pv_name -S "vg_uuid=$VG" | tr -d ' ' | grep '^/dev/'); do
         if STACK=$(storage_stack "$DEV"); then
           USED+=$(sed $'s/^/\t/' <<< "$STACK")$'\n'
           MORE+=$(cut -f1 <<< "$STACK")$'\n'
@@ -180,11 +208,14 @@ storage_write_config()
     MODULES+=" lvm"
     # the parts of mirrored and thin volumes are in the stacks too, but have
     # no device node dracut could wait for: LVM lists them without a path
-    VISIBLE=$(lvs --noheadings -o lv_path | tr -d ' ')
+    VISIBLE=$(lvs -qq --noheadings -o lv_path | tr -d ' ')
     for LV in $(for MNT in / /usr; do
         awk -F '\t' -v mnt="$MNT" '$1 == mnt && $3 == "lvm" { print $2 }' <<< "$USED"
       done | awk '!seen[$0]++'); do
-      if [ -z "$VISIBLE" ] || grep -qxF -- "$LV" <<< "$VISIBLE"; then
+      # dracut sources the file as root
+      if ! storage_name_ok "${LV#/dev/*/}"; then
+        PROBLEMS+="Volume $LV has unusual characters in its name, so the new system can't find it at boot."$'\n'
+      elif [ -z "$VISIBLE" ] || grep -qxF -- "$LV" <<< "$VISIBLE"; then
         VOLUMES+=" rd.lvm.lv=${LV#/dev/}"
       fi
     done

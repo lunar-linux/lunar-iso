@@ -89,10 +89,11 @@ partition_use_question()
 
 
 # ROOT, BOOT and SWAP_ENABLED follow from PARTITIONS: call it after a change.
-# Without a / step T would install into the live system.
+# Without a / step T would install into the live system. The disk chosen for
+# grub2 was for the / and /boot of then: step T asks again.
 partition_update_targets()
 {
-  local RECORD DEV MNT FSYS REST
+  local RECORD DEV MNT FSYS REST OLD="$ROOT:$BOOT"
   unset ROOT BOOT SWAP_ENABLED
   for RECORD in "${PARTITIONS[@]}"; do
     IFS=: read -r DEV MNT FSYS REST <<< "$RECORD"
@@ -110,6 +111,7 @@ partition_update_targets()
   elif [ -z "$BOOT" ]; then
     BOOT=$ROOT
   fi
+  [ "$ROOT:$BOOT" == "$OLD" ] || unset MBR
 }
 
 
@@ -127,7 +129,7 @@ partition_clear_selection()
 partition_remember()
 {
   local RECORD
-  ACTIVE=$(lvs --noheadings -o lv_uuid -S lv_active=active 2>> "$LOG" | tr -d ' ')
+  ACTIVE=$(lvs -qq --noheadings -o lv_uuid -S lv_active=active 2>> "$LOG" | tr -d ' ')
   IDENTITIES=()
   for RECORD in "${PARTITIONS[@]}"; do
     IDENTITIES+=( "$(storage_identity "${RECORD%%:*}")" )
@@ -142,7 +144,7 @@ partition_remember()
 # their path is another device now: step T would format that one. Without
 # IDENTITIES the records are new.
 partition_restore()
-{
+{ # [WHY_GONE]
   local UUID SELECT='' N DEV KEPT=() GONE=() HAD_SWAP=$SWAP_ENABLED
   udevadm settle > /dev/null 2>&1
   for UUID in $ACTIVE; do
@@ -180,7 +182,7 @@ partition_restore()
   # not init: the content can change without a change in /proc/partitions
   block_devices rescan
   if [ ${#GONE[@]} != 0 ]; then
-    msgbox "Closed and no longer selected in step M: $(partition_join "${GONE[@]}")."
+    msgbox "${1:-Closed and} no longer selected in step M: $(partition_join "${GONE[@]}")."
   fi
 }
 
@@ -205,7 +207,7 @@ partition_close_disk()
     if [ "$(partition_open_luks)" != "$OPEN" ]; then
       NOTE="Some encrypted devices may be locked now (step Y)."
     fi
-    luks_failed "Closing what is on $1" "$OUTPUT" "$NOTE"
+    storage_failed "Closing what is on $1" "$OUTPUT" "$NOTE"
     partition_restore
   fi
   return $STATUS
@@ -298,7 +300,9 @@ check_partition()
 
 menu_select_partitions()
 {
-  local PART N MNTPNT FSYS MNT_OPTS FSCK_PASS CHECK FORCE FORMAT
+  local PART N MNTPNT FSYS MNT_OPTS FSCK_PASS CHECK FORCE FORMAT ACTIVE='' IDENTITIES=()
+  # a shell can have renamed or closed devices: list what is there now
+  partition_restore "No longer there, so"
   while true; do
     PART=$(menu_get_partition)
     # Exit pressed - leave the menu and go back up a level

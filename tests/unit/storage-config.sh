@@ -497,7 +497,8 @@ transfer_()
   WRITE_STATUS=$1 WRITE_PROBLEM=$2
   storage_write_config() { printf %s "$WRITE_PROBLEM"; return "$WRITE_STATUS"; }
   STEP=7
-  PARTITIONS=( "/dev/sda1:/:ext4:defaults:1::-F:no" )
+  : > "$T/sda1"
+  PARTITIONS=( "$T/sda1:/:ext4:defaults:1::-F:no" )
   ( transfer )
   eq "step T: goes on" "enable bootloader kernels" "$(paste -sd ' ' - < "$T/calls")"
 }

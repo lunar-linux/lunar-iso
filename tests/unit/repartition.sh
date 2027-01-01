@@ -113,7 +113,7 @@ storage_close_disk()
 }
 lvs()
 {
-  eq "lvs lists the active volumes" "--noheadings -o lv_uuid -S lv_active=active" "$(IFS=' '; echo "$*")" >&2
+  eq "lvs lists the active volumes" "-qq --noheadings -o lv_uuid -S lv_active=active" "$(IFS=' '; echo "$*")" >&2
   awk '$3 == "active" { print "  " $1 "-" $2 }' "$T/lv"
 }
 lvchange()
@@ -589,12 +589,23 @@ answer $(pick sda1 swap yes -) $(pick sda2 ext4 / -) -
 select_partitions
 eq "M with swap: state" "6 <$GREEN> <> <> <>" "$(state)"
 
+# a selected device is gone: renamed or closed in a shell
+reset
+selected
+rm "$T/sda1"
+answer -
+select_partitions
+eq "gone before M: named" "msgbox: No longer there, so no longer selected in step M: $T/sda1." "$(messages | head -n 1)"
+eq "gone before M: targets" "1 $T/sda2 $T/sda2" "${#PARTITIONS[@]} $ROOT $BOOT"
+
 # unassigning
 reset
 selected
+MBR=/dev/sda
 answer "$T/sda1" -
 select_partitions
 eq "/boot unassigned: targets" "$T/sda2 $T/sda2" "$ROOT $BOOT"
+eq "/boot unassigned: no disk for grub2" "" "$MBR"
 reset
 selected
 answer "$T/sda2" -
@@ -611,8 +622,10 @@ eq "/ moved to a volume: allowed" "7 <$GREEN> <> <> <>" "$(state)"
 answer "$T/root" $(pick sda1 swap -) -
 select_partitions
 eq "swap instead of /: targets" "||1" "$ROOT|$BOOT|$SWAP_ENABLED"
+MBR=/dev/sda
 answer "$T/sda1" -
 select_partitions
+eq "swap unassigned: disk for grub2" /dev/sda "$MBR"
 eq "swap unassigned" "0 <>" "${#PARTITIONS[@]} <$SWAP_ENABLED>"
 
 # Cancel stores nothing, with and without a /
@@ -627,7 +640,7 @@ while IFS='|' read -r what replies; do
     select_partitions
     answers_used "$W"
     eq "$W: nothing stored" "$KEPT" "$(selection)"
-    eq "$W: the device stays unused" "" "$(calls)"
+    eq "$W: the device stays unused" "block_devices rescan" "$(calls)"
   done
 done << 'ROWS'
 Cancel at the filesystem|-
@@ -648,7 +661,7 @@ answers_used "three devices"
 eq "three devices: records" "$T/sda1:/:ext4:defaults:1:-c:-F:yes
 $T/sda2:/srv:ext4:defaults:2::-F:no
 $T/sda3:/home:xfs:defaults:2::-f:yes" "$(printf '%s\n' "${PARTITIONS[@]}")"
-eq "three devices: used" "$(printf "block_devices use $T/%s\n" sda1 sda2 sda3)" "$(calls)"
+eq "three devices: used" "$(printf "block_devices %s\n" rescan "use $T/sda1" "use $T/sda2" "use $T/sda3")" "$(calls)"
 reset
 DONE_PARTITIONING=1 CONFIRM=off
 answer $(pick sda1 ext4 /) -
@@ -679,6 +692,16 @@ to defkeymap|lunar123|sv-latin1|sv-latin1|defkeymap|defkeymap|Your passphrase wa
 Cancel|lunar123|us|us|-|us|
 Cancel, none chosen before|lunar123|||-||
 ROWS
+
+reset
+PASSPHRASE=lunar123 PASSPHRASE_KEYMAP=us KEYMAP=us
+answer sv-latin1
+(
+  localectl() { [ "$1" == list-keymaps ] && echo sv-latin1; }
+  keymap_menu
+  eq "a keymap that can't be loaded" "us|msgbox: An error occured while loading your keymap, the keymap was not changed." "$KEYMAP|$(messages)"
+  exit $FAILED
+) || FAILED=1
 
 [ $FAILED == 0 ] && echo PASS
 exit $FAILED

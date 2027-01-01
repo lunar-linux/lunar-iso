@@ -204,6 +204,12 @@ for loc in '' C C.UTF-8 en_US.UTF-8 sv_SE.UTF-8; do
   for text in "${a32}a" lunar-vg 1data _data 'my group' '' å dåta $'a\nb' $'a\n'; do
     eq "[$loc] name <$text>" "$NAME" "$(lvm_name_problem "$text")"
   done
+  for text in root my-lv _a .b +c 1 x.y+z-; do
+    eq "[$loc] existing volume <$text>" 0 "$(storage_name_ok "$text"; echo $?)"
+  done
+  for text in '' -a --file 'a b' 'x$(id)' 'x`id`' 'a"b' 'a;b' 'a:b' 'a\b' 'a/b' å $'a\nb' $'a\n'; do
+    eq "[$loc] existing volume <$text>" 1 "$(storage_name_ok "$text"; echo $?)"
+  done
   passphrase_problem ö > /dev/null
   eq "LC_ALL after the check" "$loc" "$LC_ALL"
 done

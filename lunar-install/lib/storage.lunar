@@ -17,6 +17,22 @@
 
 # Storage functions without dialogs, for LVM and LUKS. What the commands
 # print goes to stderr, so a caller can log it and show why something failed.
+# Every query of LVM needs -qq: with damaged metadata on any disk it also prints
+# "Retrying metadata scan." on stdout, which would count as a result. Errors and
+# warnings still go to stderr.
+
+# the dialog for a command of these that failed
+storage_failed()
+{ # WHAT OUTPUT [NOTE]
+  $DIALOG --cr-wrap --msgbox "$1 failed:
+
+$(tail -n 8 <<< "$2")
+
+The full output is in $LOG.${3:+
+
+$3}" 0 0
+}
+
 
 uefi_boot()
 {
@@ -157,12 +173,35 @@ lvm_name_problem()
 }
 
 
+# LVM checks the group names it reads from a disk, but not the volume names:
+# those can hold anything, such as $(COMMAND), or be an option of dialog.
+storage_name_ok()
+{ # VOLUME
+  local LC_ALL=C
+  [[ $1 =~ ^[A-Za-z0-9_+.][A-Za-z0-9_+.-]*$ ]]
+}
+
+
+# Paths of the active volumes of complete groups, without those that have a
+# name storage_name_ok refuses
+storage_volumes()
+{
+  local DEV
+  lvs -qq --noheadings -o lv_path -S "lv_active=active && vg_missing_pv_count=0" 2>> "${LOG:-/dev/null}" |
+    sed 's/^ *//; s/ *$//' | while IFS= read -r DEV; do
+    if storage_name_ok "${DEV#/dev/*/}"; then
+      echo "$DEV"
+    fi
+  done
+}
+
+
 # UUID of the volume group DEV belongs to, or nothing; with vg_name as FIELD
 # its name. Two groups can share a name and LVM refuses that name then, so
 # select a group with -S "vg_uuid=UUID".
 lvm_group_of()
 { # DEV [FIELD]
-  pvs --noheadings -o "${2:-vg_uuid}" "$1" 2> /dev/null | tr -d ' '
+  pvs -qq --noheadings -o "${2:-vg_uuid}" "$1" 2> /dev/null | tr -d ' '
 }
 
 
@@ -190,7 +229,7 @@ luks_open()
   if [ -n "$VG" ]; then
     NAME=$(lvm_group_of "/dev/mapper/crypt$N" vg_name)
     # empty when the query fails
-    ABSENT=$(vgs --noheadings -o vg_missing_pv_count -S "vg_uuid=$VG" 2> /dev/null | tr -d ' ')
+    ABSENT=$(vgs -qq --noheadings -o vg_missing_pv_count -S "vg_uuid=$VG" 2> /dev/null | tr -d ' ')
     if [ -n "$ABSENT" ] && [ "$ABSENT" != "0" ]; then
       echo "Volume group $NAME is incomplete, its volumes were not activated." >&2
     elif [ -z "$ABSENT" ] || ! vgchange -ay -S "vg_uuid=$VG" >&2; then
@@ -249,7 +288,7 @@ storage_close_disk()
     VG=$(lvm_group_of "$NAME")
     if [ -n "$VG" ] && [[ " $CLOSING_VGS " != *" $VG "* ]]; then
       CLOSING_VGS+=" $VG"
-      LVS=$(lvs --noheadings -o lv_path -S "vg_uuid=$VG && lv_active=active" | tr -d ' ')
+      LVS=$(lvs -qq --noheadings -o lv_path -S "vg_uuid=$VG && lv_active=active" | tr -d ' ')
       # its volumes can be on another disk, with LUKS on them
       for LV in $LVS; do
         storage_close_disk "$LV" || STATUS=1

@@ -24,7 +24,7 @@ lvm_groups()
 { # [UUID]
   local SELECT=()
   [ -z "$1" ] || SELECT=( -S "vg_uuid=$1" )
-  vgs --noheadings --units b --nosuffix --separator : \
+  vgs -qq --noheadings --units b --nosuffix --separator : \
     -o vg_uuid,vg_name,vg_size,vg_free,vg_missing_pv_count,vg_exported \
     "${SELECT[@]}" 2>> "$LOG" | tr -d ' ' | LC_ALL=C sort -t: -k2,2
 }
@@ -34,7 +34,7 @@ lvm_groups()
 # LVM lists none, without an error, when the group is exported.
 lvm_volumes()
 { # GROUP_UUID
-  lvs --noheadings --units b --nosuffix --separator : \
+  lvs -qq --noheadings --units b --nosuffix --separator : \
     -o lv_uuid,lv_name,lv_size,lv_active,lv_path \
     -S "vg_uuid=$1" 2>> "$LOG" | tr -d ' ' | LC_ALL=C sort -t: -k2,2
   return "${PIPESTATUS[0]}"
@@ -48,7 +48,7 @@ lvm_volumes()
 lvm_volume_users()
 { # UUID
   local LIST
-  LIST=$(lvs --noheadings --separator : -o lv_uuid,lv_name,pool_lv_uuid,origin_uuid) || return 1
+  LIST=$(lvs -qq --noheadings --separator : -o lv_uuid,lv_name,pool_lv_uuid,origin_uuid) || return 1
   tr -d ' ' <<< "$LIST" | LC_ALL=C sort -t: -k2,2 |
     awk -F: -v uuid="$1" '
       { name[NR] = $2; pool[NR] = $3; origin[NR] = $4 }
@@ -67,7 +67,7 @@ lvm_volume_users()
 # DEV:SIZE of the disks in a group, without the missing ones
 lvm_disks()
 { # GROUP_UUID
-  pvs --noheadings --units b --nosuffix --separator : -o pv_name,dev_size \
+  pvs -qq --noheadings --units b --nosuffix --separator : -o pv_name,dev_size \
     -S "vg_uuid=$1" 2>> "$LOG" | tr -d ' ' | grep '^/' | sort -V
 }
 
@@ -75,6 +75,34 @@ lvm_disks()
 lvm_group_exists()
 { # NAME
   lvm_groups | cut -d: -f2 | grep -qxF -- "$1"
+}
+
+
+# UUID of another group with the same name, or nothing
+lvm_same_name()
+{ # GROUP_UUID
+  lvm_groups | awk -F: -v uuid="$1" '
+    { name[$1] = $2 }
+    END { for (other in name) if (other != uuid && name[other] == name[uuid]) { print other; exit } }'
+}
+
+
+# What is wrong with two groups of the same name, and how to rename one. LVM's
+# activation at boot goes by the name.
+lvm_same_name_text()
+{ # UUID UUID_TO_RENAME
+  local NAME DISKS OTHER
+  NAME=$(lvm_groups "$1" | cut -d: -f2)
+  DISKS=$(partition_join $(lvm_disks "$1" | cut -d: -f1))
+  OTHER=$(partition_join $(lvm_disks "$2" | cut -d: -f1))
+  echo "There is more than one volume group called $NAME: one on ${DISKS:-a missing disk}, another on ${OTHER:-a missing disk}. At boot LVM may activate only one, and the new system may then not start.
+
+To rename the one on ${OTHER:-a missing disk}, open a shell (\"Settings\", the second button of the main menu) and type this, with a name of your choice for NEWNAME:
+
+vgrename $2 NEWNAME
+vgchange -ay NEWNAME
+
+vgs -o vg_name,vg_uuid,pv_name shows the UUIDs again. Then select its volumes in step M (again)."
 }
 
 
@@ -99,13 +127,25 @@ lvm_mount_point()
 }
 
 
+# true when storage_name_ok accepts the names of all volumes in the group
+lvm_names_ok()
+{ # GROUP_UUID
+  local NAME
+  while IFS= read -r NAME; do
+    storage_name_ok "$NAME" || return 1
+  done < <(lvs -qq --noheadings -o lv_name -S "vg_uuid=$1" 2>> "$LOG" | sed 's/^ *//; s/ *$//')
+}
+
+
 # why a group can't be changed, or nothing
 lvm_group_problem()
-{ # NAME MISSING_DISKS EXPORTED
+{ # NAME MISSING_DISKS EXPORTED UUID
   if [ "$2" != "0" ]; then
     echo "Volume group $1 is incomplete, a disk is missing. It can't be changed here."
   elif [ -n "$3" ]; then
     echo "Volume group $1 is exported. It can't be changed here."
+  elif ! lvm_names_ok "$4"; then
+    echo "Volume group $1 has a volume with unusual characters in its name. It can't be changed here."
   fi
 }
 
@@ -199,9 +239,7 @@ lvm_try()
   fi
   block_devices rescan
   if [ $STATUS != 0 ]; then
-    $DIALOG --cr-wrap --msgbox "$WHAT failed:
-$(tail -n 8 <<< "$OUTPUT")
-The full output is in $LOG." 0 0
+    storage_failed "$WHAT" "$OUTPUT"
   fi
   return $STATUS
 }
@@ -268,7 +306,7 @@ lvm_remove_volume()
     return 1
   fi
   lvremove -y -S "lv_uuid=$1" || return
-  if ! LEFT=$(lvs --noheadings -o lv_uuid); then
+  if ! LEFT=$(lvs -qq --noheadings -o lv_uuid); then
     echo "It could not be checked whether the volume was removed." >&2
     return 1
   elif [[ $LEFT == *"$1"* ]]; then
@@ -288,7 +326,7 @@ lvm_remove_group()
     return 1
   fi
   vgremove -y -S "vg_uuid=$1" || return
-  if ! LEFT=$(vgs --noheadings -o vg_uuid -S "vg_uuid=$1"); then
+  if ! LEFT=$(vgs -qq --noheadings -o vg_uuid -S "vg_uuid=$1"); then
     echo "It could not be checked whether the group was removed." >&2
     return 1
   elif [ -n "$LEFT" ]; then
@@ -438,7 +476,7 @@ lvm_delete_group()
   if [ -z "$UUID" ] || ! VOLUMES=$(lvm_volumes "$1"); then
     PROBLEM="The volumes of volume group $2 could not be determined, so it was not deleted. See $LOG."
   else
-    PROBLEM=$(lvm_group_problem "$2" "$MISSING" "$EXPORTED")
+    PROBLEM=$(lvm_group_problem "$2" "$MISSING" "$EXPORTED" "$1")
   fi
   if [ -n "$PROBLEM" ]; then
     msgbox "$PROBLEM"
@@ -472,7 +510,7 @@ lvm_group_menu()
     # deleted
     [ -n "$RECORD" ] || return
     IFS=: read -r UUID NAME SIZE FREE MISSING EXPORTED <<< "$RECORD"
-    PROBLEM=$(lvm_group_problem "$NAME" "$MISSING" "$EXPORTED")
+    PROBLEM=$(lvm_group_problem "$NAME" "$MISSING" "$EXPORTED" "$1")
     if [ -n "$PROBLEM" ]; then
       msgbox "$PROBLEM"
       return
