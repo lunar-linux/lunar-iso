@@ -62,6 +62,14 @@ If you install now, the new system will not boot. Go back to step M (filesystems
   if [ -n "$PROBLEM" ] && ! $DIALOG --defaultno --yesno "$PROBLEM" 9 60; then
     return
   fi
+  # / or /boot changed after step L, or the question was cancelled there
+  if [ "$BOOTLOADER" == "grub2" ] && ! uefi_boot && [ -z "$MBR" ]; then
+    ask_grub2_disc
+    if [ -z "$MBR" ]; then
+      msgbox "No disk was chosen for grub2, so nothing was installed. Choose step T again, or pick another boot loader in step L."
+      return
+    fi
+  fi
   msgbox "You should now be ready to install Lunar Linux to your system. Lunar Linux will now create filesystems if needed, make a swapfile if it was selected, and install all Lunar Linux packages to the newly setup system. Make sure you are done with partitioning and filesystem selection."
   if confirm "Are you ready to install lunar?" ;  then
     clear

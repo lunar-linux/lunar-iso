@@ -112,6 +112,9 @@ i_step_t()
 {
   i_stub_later_steps
   STEP=7
+  if [ "$BOOTLOADER" == grub2 ] && ! uefi_boot && [ -z "$MBR" ]; then
+    t_expect menu --title 'grub2 MBR install' --answer "$(boot_disks "$BOOT")"
+  fi
   t_expect msgbox --text 'You should now be ready to install'
   t_expect yesno --text 'Are you ready to install lunar?' --answer yes
   block_devices init

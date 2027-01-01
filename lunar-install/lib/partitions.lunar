@@ -89,10 +89,11 @@ partition_use_question()
 
 
 # ROOT, BOOT and SWAP_ENABLED follow from PARTITIONS: call it after a change.
-# Without a / step T would install into the live system.
+# Without a / step T would install into the live system. The disk chosen for
+# grub2 was for the / and /boot of then: step T asks again.
 partition_update_targets()
 {
-  local RECORD DEV MNT FSYS REST
+  local RECORD DEV MNT FSYS REST OLD="$ROOT:$BOOT"
   unset ROOT BOOT SWAP_ENABLED
   for RECORD in "${PARTITIONS[@]}"; do
     IFS=: read -r DEV MNT FSYS REST <<< "$RECORD"
@@ -110,6 +111,7 @@ partition_update_targets()
   elif [ -z "$BOOT" ]; then
     BOOT=$ROOT
   fi
+  [ "$ROOT:$BOOT" == "$OLD" ] || unset MBR
 }
 
 

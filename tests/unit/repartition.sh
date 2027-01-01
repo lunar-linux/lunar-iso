@@ -592,9 +592,11 @@ eq "M with swap: state" "6 <$GREEN> <> <> <>" "$(state)"
 # unassigning
 reset
 selected
+MBR=/dev/sda
 answer "$T/sda1" -
 select_partitions
 eq "/boot unassigned: targets" "$T/sda2 $T/sda2" "$ROOT $BOOT"
+eq "/boot unassigned: no disk for grub2" "" "$MBR"
 reset
 selected
 answer "$T/sda2" -
@@ -611,8 +613,10 @@ eq "/ moved to a volume: allowed" "7 <$GREEN> <> <> <>" "$(state)"
 answer "$T/root" $(pick sda1 swap -) -
 select_partitions
 eq "swap instead of /: targets" "||1" "$ROOT|$BOOT|$SWAP_ENABLED"
+MBR=/dev/sda
 answer "$T/sda1" -
 select_partitions
+eq "swap unassigned: disk for grub2" /dev/sda "$MBR"
 eq "swap unassigned" "0 <>" "${#PARTITIONS[@]} <$SWAP_ENABLED>"
 
 # Cancel stores nothing, with and without a /

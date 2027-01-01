@@ -376,7 +376,7 @@ express_mkpart()
     return 1
   fi
 
-  unset PARTITIONS ROOT BOOT SWAPFILE SWAPSIZE SWAP_ENABLED
+  unset PARTITIONS ROOT BOOT MBR SWAPFILE SWAPSIZE SWAP_ENABLED
   # again, before anything is closed or wiped: the questions can take a while
   if ! express_run express_check_disk; then
     express_failed "Partitioning $DISK"
