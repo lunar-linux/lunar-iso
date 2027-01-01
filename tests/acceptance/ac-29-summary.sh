@@ -5,6 +5,7 @@ t_need express_mkpart
 
 t_meminfo 8000000
 D=$(t_mkdisk 244198)
+W_OLD='Old data is not overwritten: parts of it can stay readable until new data replaces it.'
 W_FORGET='If you forget the passphrase, your data cannot be recovered.'
 
 # summary LAYOUT [SIZE] - the summary of LAYOUT, answered No
@@ -81,13 +82,14 @@ t_free_line()
 t_summary encrypted-lvm
 t_items encrypted-lvm yes
 t_free_line encrypted-lvm
-[[ $W_NTEXT == *"$W_FORGET" ]] || t_fail "encrypted-lvm: the summary does not end '$W_FORGET': $W_NTEXT"
+[[ $W_NTEXT == *"$W_OLD $W_FORGET" ]] || t_fail "encrypted-lvm: the summary does not end '$W_OLD $W_FORGET': $W_NTEXT"
 
 t_summary lvm
 t_items lvm no
 t_free_line lvm
 [[ $W_NTEXT != *encrypted* ]] || t_fail "lvm: the summary says 'encrypted': $W_NTEXT"
 [[ $W_NTEXT != *"$W_FORGET"* ]] || t_fail "lvm: the summary speaks of a passphrase"
+[[ $W_NTEXT != *"$W_OLD"* ]] || t_fail "lvm: the summary speaks of old data"
 
 t_summary lvm 222
 [[ $W_NTEXT != *'stays free'* ]] || t_fail "nothing is left, but the summary says: $W_NTEXT"

@@ -1,6 +1,7 @@
 # AC-8: "an" before ext2, ext3, ext4 and xfs, else "a"; names as blkid's
 . "${TESTLIB:?}/lib.sh"
 t_need luks_setup
+OLD='Old data is not overwritten: parts of it can stay readable until new data replaces it.'
 
 D=$(t_mkdisk 1200)
 t_mkparts "$D" 100 100 100 100
@@ -46,7 +47,7 @@ luks_setup
 t_dialogs_done
 n=0
 for q in "${questions[@]}"; do
-  t_eq "question $((n + 1))" "$q $SENT" "$(t_dlog get ntext yesno 'Encrypting erases everything' "$n")"
+  t_eq "question $((n + 1))" "$q $OLD $SENT" "$(t_dlog get ntext yesno 'Encrypting erases everything' "$n")"
   n=$((n + 1))
 done
 t_no_crypt || t_fail "a device was opened"
