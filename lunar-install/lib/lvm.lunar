@@ -99,13 +99,25 @@ lvm_mount_point()
 }
 
 
+# true when storage_name_ok accepts the names of all volumes in the group
+lvm_names_ok()
+{ # GROUP_UUID
+  local NAME
+  while IFS= read -r NAME; do
+    storage_name_ok "$NAME" || return 1
+  done < <(lvs --noheadings -o lv_name -S "vg_uuid=$1" 2>> "$LOG" | sed 's/^ *//; s/ *$//')
+}
+
+
 # why a group can't be changed, or nothing
 lvm_group_problem()
-{ # NAME MISSING_DISKS EXPORTED
+{ # NAME MISSING_DISKS EXPORTED UUID
   if [ "$2" != "0" ]; then
     echo "Volume group $1 is incomplete, a disk is missing. It can't be changed here."
   elif [ -n "$3" ]; then
     echo "Volume group $1 is exported. It can't be changed here."
+  elif ! lvm_names_ok "$4"; then
+    echo "Volume group $1 has a volume with unusual characters in its name. It can't be changed here."
   fi
 }
 
@@ -438,7 +450,7 @@ lvm_delete_group()
   if [ -z "$UUID" ] || ! VOLUMES=$(lvm_volumes "$1"); then
     PROBLEM="The volumes of volume group $2 could not be determined, so it was not deleted. See $LOG."
   else
-    PROBLEM=$(lvm_group_problem "$2" "$MISSING" "$EXPORTED")
+    PROBLEM=$(lvm_group_problem "$2" "$MISSING" "$EXPORTED" "$1")
   fi
   if [ -n "$PROBLEM" ]; then
     msgbox "$PROBLEM"
@@ -472,7 +484,7 @@ lvm_group_menu()
     # deleted
     [ -n "$RECORD" ] || return
     IFS=: read -r UUID NAME SIZE FREE MISSING EXPORTED <<< "$RECORD"
-    PROBLEM=$(lvm_group_problem "$NAME" "$MISSING" "$EXPORTED")
+    PROBLEM=$(lvm_group_problem "$NAME" "$MISSING" "$EXPORTED" "$1")
     if [ -n "$PROBLEM" ]; then
       msgbox "$PROBLEM"
       return

@@ -157,7 +157,7 @@ luks_list_candidates()
       $_lsblk NAME,TYPE "$ARRAY" | grep -qE "^${ARRAY}p?[0-9]+ part$" || echo "$ARRAY"
     done
     if grep -q " lvm$" <<< "$LIST"; then
-      lvs --noheadings -o lv_path -S "lv_active=active && vg_missing_pv_count=0" 2>> "$LOG" | tr -d ' ' | grep .
+      storage_volumes
     fi
   } | cut -d' ' -f1 | awk '!seen[$0]++'
 }

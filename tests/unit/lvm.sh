@@ -99,6 +99,7 @@ lvs()
   while IFS=' ' read -r group record; do
     if exported "$group" || [ "${id:-$group}" != "$group" ]; then continue; fi
     case $* in
+      *'-o'?lv_name*) echo "  $(cut -d: -f2 <<< "$record")" ;;
       *origin_uuid*) echo "  $(cut -d: -f1,2 <<< "$record"):$(of on "${record%%:*}" || echo :)" ;;
       *) echo "  $record" ;;
     esac

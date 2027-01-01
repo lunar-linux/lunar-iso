@@ -141,7 +141,7 @@ list_block_device_others()
     grep -E " (raid[0-9]+|linear|crypt)$" <<< "$LIST" | cut -d' ' -f1
     # lsblk also shows LVM's internal volumes and those of incomplete groups
     if grep -q " lvm$" <<< "$LIST"; then
-      lvs --noheadings -o lv_path -S "lv_active=active && vg_missing_pv_count=0" 2>> "${LOG:-/dev/null}" | tr -d ' ' | grep .
+      storage_volumes
     fi
   } | sort -u | while read DEVICE; do
     if ! is_storage_member $DEVICE; then

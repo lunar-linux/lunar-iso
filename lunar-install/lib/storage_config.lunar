@@ -184,7 +184,10 @@ storage_write_config()
     for LV in $(for MNT in / /usr; do
         awk -F '\t' -v mnt="$MNT" '$1 == mnt && $3 == "lvm" { print $2 }' <<< "$USED"
       done | awk '!seen[$0]++'); do
-      if [ -z "$VISIBLE" ] || grep -qxF -- "$LV" <<< "$VISIBLE"; then
+      # dracut sources the file as root
+      if ! storage_name_ok "${LV#/dev/*/}"; then
+        PROBLEMS+="Volume $LV has unusual characters in its name, so the new system can't find it at boot."$'\n'
+      elif [ -z "$VISIBLE" ] || grep -qxF -- "$LV" <<< "$VISIBLE"; then
         VOLUMES+=" rd.lvm.lv=${LV#/dev/}"
       fi
     done
