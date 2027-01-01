@@ -64,6 +64,29 @@ t_defaultno 'more than one volume group'
 t_eq "content of /" "" "$(t_content /dev/lunar/root)"
 t_new_dialogs
 
+# the shell step, with these commands in the shell
+in_shell() # COMMAND...
+{
+  bash() { command bash -s <<< "$COMMANDS"; }
+  COMMANDS=$(printf '%s\n' "$@")
+  # shell runs /bin/bash by its path
+  eval "$(declare -f shell | sed 's,/bin/bash -ls,bash,')"
+  shell
+  unset -f bash
+  . /repo/lunar-install/lib/shell.lunar
+}
+state() { echo "${PARTITIONS[*]}|$ROOT|$BOOT|$MBR|$STEP|$S_OK|$L_OK|$T_OK|$P_OK|$SWAP_ENABLED|$SWAPSIZE"; }
+
+echo "== a shell without changes"
+STEP=7 MBR=$B S_OK=green L_OK=green T_OK= P_OK=green
+before=$(state)
+in_shell true
+t_eq "state" "$before" "$(state)"
+in_shell 'exit 3'
+t_eq "state after an error" "$before" "$(state)"
+t_dialogs_done
+t_new_dialogs
+
 echo "== renamed in the shell"
 timeout 20 vgrename -qq "$OLD" lunar_old || t_fail "vgrename"
 timeout 20 vgchange -qq -ay lunar_old || t_fail "vgchange"
@@ -83,4 +106,15 @@ i_mounted "$TARGET/home" /dev/lunar_old/home
 t_check "the data in /home" grep -qx marker-4711 "$TARGET/home/marker"
 i_umount_target
 t_eq "the group of /" "$NEW" "$(lvm_group_of /dev/mapper/crypt0)"
+
+echo "== the group of / renamed by mistake, and the old one to its name"
+MBR=$B T_OK=
+t_expect msgbox --text 'Changed or no longer there, so no longer selected in step M: /dev/lunar/root, /dev/lunar/swap and /dev/lunar_old/home.'
+in_shell "vgrename -qq $NEW lunar_new" 'vgrename -qq lunar_old lunar' 'vgchange -qq -ay lunar'
+t_dialogs_done
+t_eq "harness: group of /dev/lunar/root" "$OLD" "$(lvs --noheadings -o vg_uuid /dev/lunar/root | tr -d ' ')"
+t_check "harness: /dev/lunar/root is not there" test -b /dev/lunar/root
+t_eq "ROOT and MBR" "|" "$ROOT|$MBR"
+t_eq "T_OK" '\Z1' "$T_OK"
+t_eq "selection" /boot "$(printf '%s\n' "${PARTITIONS[@]}" | cut -d: -f2)"
 t_pass
