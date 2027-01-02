@@ -573,7 +573,7 @@ eq "encrypted again" '/dev/sda1 lunar123' "$(command grep sda1 "$T/pass")"
 locked
 script /dev/sda1 cancel
 menu=$(luks_locked_menu /dev/sda1 > /dev/null; command cat "$T/items")
-eq "locked: menu" $'Unlock = Enter the passphrase and keep the data\nEncrypt = Encrypt it again and erase the data' "$menu"
+eq "locked: menu" $'Unlock = Enter the passphrase and keep the data\nEncrypt = Encrypt it again and erase the data\nErase = Remove the encryption and all data' "$menu"
 
 # ------------------------------------------------------ special characters
 printf '%s\n' '-leading-dash' '--key-file=/x' '%s%d%n 100%' 'back\slash\n\\' "it's \"quoted\"" \

@@ -169,7 +169,7 @@ echo "== G doesn't offer a partition on a member"
 PARTITIONS=()
 partition_update_targets
 arrays "md100:1:$E:"
-t_eq "candidates" "${D}p1 ${D}p2 ${D}p3 ${D}p4 " "$(lvm_candidates | cut -d: -f1 | tr '\n' ' ')"
+t_eq "candidates" "${D}p1 ${D}p2 ${D}p3 ${D}p4 " "$(lvm_candidates | cut -d: -f1 | sort -V | tr '\n' ' ')"
 
 # --------------------------------------------------------------- contents
 echo "== W refuses LUKS and LVM"
@@ -179,7 +179,7 @@ timeout 20 pvcreate -qq -y "${E}p2" || t_fail "harness: pvcreate"
 mdadm_real() { timeout 30 /usr/sbin/mdadm "$@" > /dev/null 2>&1; }
 sums() { for p in "${D}p1" "${D}p2" "${E}p2"; do t_checksum "$p"; done; }
 sum=$(sums)
-LUKS="${D}p1 is encrypted (LUKS). Erase it in step Y first: unlock it, or encrypt it again if you don't have the passphrase, then choose Erase."
+LUKS="${D}p1 is encrypted (LUKS). Erase it in step Y first: choose Erase, or encrypt it if Erase isn't offered."
 LVM="${D}p2 is a disk of volume group lunar. Delete the group in step G first, which erases all its volumes."
 ORPHAN="${E}p2 holds LVM data. Erase it in a shell first (wipefs -a ${E}p2)."
 arrays "md100:1::"
@@ -216,7 +216,7 @@ echo "== start refuses"
 arrays "md100:1:${D}p3,${D}p9:"
 refused "gone" "${D}p9 no longer exists. Remove it from the array."
 arrays "md100:1:${D}p3,${D}p1:"
-refused LUKS "${D}p1 is encrypted (LUKS). Remove ${D}p1 from the array first. Then erase ${D}p1 in step Y: unlock it, or encrypt it again if you don't have the passphrase, then choose Erase."
+refused LUKS "${D}p1 is encrypted (LUKS). Remove ${D}p1 from the array first. Then erase ${D}p1 in step Y: choose Erase, or encrypt it if Erase isn't offered."
 arrays "md100:1:${D}p3:${D}p2"
 refused "LVM on a spare" "$LVM"
 t_eq "the data" "$sum" "$(sums)"

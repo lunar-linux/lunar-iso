@@ -244,6 +244,18 @@ luks_close()
 }
 
 
+# Destroy the keys of a closed LUKS device, and then its header. With a damaged
+# header there are no keys to find, and only the rest of it goes.
+luks_erase_device()
+{ # DEV
+  [ -n "$1" ] || return 1
+  if cryptsetup isLuks "$1" > /dev/null 2>&1; then
+    cryptsetup erase -q "$1" < /dev/null >&2 || return
+  fi
+  wipefs -a "$1" >&2
+}
+
+
 luks_erase()
 { # NAME
   local DEV
@@ -255,8 +267,7 @@ luks_erase()
     return 1
   fi
   luks_close "$1" &&
-    cryptsetup erase -q "$DEV" < /dev/null >&2 &&
-    wipefs -a "$DEV" >&2
+    luks_erase_device "$DEV"
 }
 
 

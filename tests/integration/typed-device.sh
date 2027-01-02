@@ -35,7 +35,8 @@ for how in node link; do
   t_eq "$how: stored names" "/dev/mapper/crypt0 /dev/lunar/home ${D}p2 " \
     "$(for r in "${PARTITIONS[@]}"; do printf '%s ' "${r%%:*}"; done)"
 
-  # the checklist of G does not offer what is selected
+  # the checklist of G does not offer what is selected; p4 is a disk of lunar,
+  # and picking it is refused (occupied-disks.sh)
   t_e_g "New group"
   t_expect input --text 'Name of the new volume group:'
   t_expect checklist --title 'Disks for volume group lunar1' --answer cancel
@@ -44,7 +45,7 @@ for how in node link; do
   lvm_setup
   t_dialogs_done
   offered=$(t_dlog get items checklist 'Disks for volume group lunar1' | cut -f1 | tr '\n' ' ')
-  t_eq "$how: disks offered to a new group" "${D}p3 " "$offered"
+  t_eq "$how: disks offered to a new group" "${D}p3 ${D}p4 " "$offered"
   t_new_dialogs
 
   for choice in Close Erase; do

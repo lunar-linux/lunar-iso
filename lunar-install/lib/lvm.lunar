@@ -148,7 +148,7 @@ lvm_group_problem()
 # why a volume can't be deleted, or nothing
 lvm_volume_problem()
 { # NAME ACTIVE PATH
-  local MNT CRYPT
+  local MNT CRYPT USERS ARRAY
   # an inactive volume isn't in use, and its path can be that of a volume in
   # another group with the same name
   [ "$2" == "active" ] && [ -n "$3" ] || return 0
@@ -157,10 +157,51 @@ lvm_volume_problem()
     return
   fi
   # the last one is directly on the volume
-  CRYPT=$(storage_users "$3" 2>> "$LOG" | awk '$2 == "crypt" { name = $1 } END { print name }')
+  USERS=$(storage_users "$3" 2>> "$LOG")
+  CRYPT=$(awk '$2 == "crypt" { name = $1 } END { print name }' <<< "$USERS")
   if [ -n "$CRYPT" ]; then
     echo "Volume $1 is open as ${CRYPT##*/}. Close it first (step Y)."
+    return
   fi
+  MNT=$(storage_in_use "$(lsblk -rnpo NAME,TYPE,MOUNTPOINTS "$3" 2>> "$LOG")")
+  if [ -n "$MNT" ]; then
+    echo "$MNT"
+    return
+  fi
+  ARRAY=$(awk '$2 ~ /^(raid[0-9]+|linear)$/ { name = $1 } END { print name }' <<< "$USERS")
+  if [ -n "$ARRAY" ]; then
+    echo "Volume $1 is used by RAID array ${ARRAY##*/}, which is started. Stop it in a shell first (mdadm --stop $ARRAY)."
+    return
+  fi
+  # not raid_pending: when only a disk of the group is in an array, step W sends
+  # the user here to delete the group
+  ARRAY=$(luks_raid_of "$3")
+  if [ -n "$ARRAY" ]; then
+    echo "Volume $1 is used by RAID array $ARRAY. Remove it there first (step W)."
+  fi
+}
+
+
+# Whether a group can be deleted. Sets PROBLEM of the caller, empty when it
+# can, and NAMES, its volumes as a list.
+lvm_check_delete()
+{ # GROUP_UUID GROUP
+  local RECORD UUID NAME SIZE FREE MISSING EXPORTED ACTIVE DEV VOLUMES
+  PROBLEM=
+  NAMES=
+  IFS=: read -r UUID NAME SIZE FREE MISSING EXPORTED <<< "$(lvm_groups "$1")"
+  if [ -z "$UUID" ] || ! VOLUMES=$(lvm_volumes "$1"); then
+    PROBLEM="The volumes of volume group $2 could not be determined, so it was not deleted. See $LOG."
+  else
+    PROBLEM=$(lvm_group_problem "$2" "$MISSING" "$EXPORTED" "$1")
+  fi
+  [ -z "$PROBLEM" ] || return 0
+  for RECORD in $VOLUMES; do
+    IFS=: read -r UUID NAME SIZE ACTIVE DEV <<< "$RECORD"
+    PROBLEM=$(lvm_volume_problem "$NAME" "$ACTIVE" "$DEV")
+    [ -z "$PROBLEM" ] || return 0
+    NAMES+="${NAMES:+, }$NAME"
+  done
 }
 
 
@@ -201,11 +242,43 @@ lvm_candidates()
       *) continue ;;
     esac
     SIZE=$(blockdev --getsize64 "$DEV" 2>> "$LOG")
+    # a leftover signature can hide LVM from is_storage_member
     if (( ${SIZE:-0} >= 33554432 )) && ! is_storage_member "$DEV" &&
+        [ -z "$(lvm_group_of "$DEV")" ] &&
         ! lvm_mount_point "$DEV" > /dev/null &&
         [ -z "$(raid_pending "$DEV")" ] && ! lvm_is_inside_group "$DEV" "$1"; then
       echo "$DEV:$SIZE"
     fi
+  done
+}
+
+
+# DEV:SIZE:WHAT of the devices that could join the group, or a new one without
+# GROUP_UUID, if what is on them were given up: locked LUKS and disks of other
+# groups. Not LUKS that is open: the opened device is listed instead.
+lvm_occupied()
+{ # [GROUP_UUID]
+  local DEV SIZE UUID TYPE WHAT
+  for DEV in $(luks_list_candidates; $_lsblk NAME,TYPE | sed -n 's/ crypt$//p' | sort -u); do
+    SIZE=$(blockdev --getsize64 "$DEV" 2>> "$LOG")
+    if (( ${SIZE:-0} < 33554432 )) || lvm_mount_point "$DEV" > /dev/null ||
+        [[ $(storage_stack "$DEV" 2>> "$LOG" | head -n 1) == *$'\tlvm' ]] ||
+        [ -n "$(raid_pending "$DEV")" ] || lvm_is_inside_group "$DEV" "$1"; then
+      continue
+    fi
+    UUID=$(lvm_group_of "$DEV")
+    TYPE=$(blkid -p -s TYPE -o value "$DEV" 2> /dev/null)
+    if [ -n "$UUID" ]; then
+      [ "$UUID" != "$1" ] || continue
+      WHAT="in volume group $(lvm_group_of "$DEV" vg_name)"
+    elif [ "$TYPE" == "LVM2_member" ]; then
+      WHAT="LVM data"
+    elif [ "$TYPE" == "crypto_LUKS" ] && [ -z "$(luks_name_on "$DEV")" ]; then
+      WHAT="encrypted, locked"
+    else
+      continue
+    fi
+    echo "$DEV:$SIZE:$WHAT"
   done
 }
 
@@ -336,13 +409,44 @@ lvm_remove_group()
 }
 
 
+# Ask whether the group DEV belongs to may be deleted. Adds it to OLD_GROUPS of
+# the caller; fails when the answer is No or it can't be deleted.
+lvm_ask_give_up()
+{ # DEV GROUP_UUID
+  local NAME NAMES PROBLEM OTHERS MISSING EXPORTED
+  # two disks of one group
+  [[ " ${OLD_GROUPS[*]} " != *"$2"* ]] || return 0
+  IFS=: read -r _ NAME _ _ MISSING EXPORTED <<< "$(lvm_groups "$2")"
+  # the message for one that can't be deleted here, with the way out
+  PROBLEM=$(lvm_group_problem "$NAME" "$MISSING" "$EXPORTED" "$2")
+  if [ -n "$PROBLEM" ]; then
+    OTHERS=$(raid_content "$1")
+    # nothing with leftover RAID metadata
+    msgbox "${OTHERS:-$PROBLEM}"
+    return 1
+  fi
+  lvm_check_delete "$2" "$NAME"
+  if [ -n "$PROBLEM" ]; then
+    msgbox "$1 is a disk of volume group $NAME. $PROBLEM"
+    return 1
+  fi
+  OTHERS=$(partition_join $(lvm_disks "$2" | cut -d: -f1 | grep -vxF -- "$1"))
+  lvm_ask "$1 is a disk of volume group $NAME${NAMES:+, which has the volumes $NAMES}. Using it here deletes $NAME and everything on it${OTHERS:+, also on $OTHERS}.
+
+To keep the data, answer No${NAMES:+ and select the volumes in step M}. Continue?" || return 1
+  OLD_GROUPS+=( "$2" )
+}
+
+
 # Let the user tick disks for a group and answer the questions about them.
-# Sets DISKS of the caller; fails when nothing is to be done.
+# Sets DISKS, and OLD_GROUPS and OLD_LUKS for lvm_give_up, of the caller; fails
+# when nothing is to be done.
 lvm_select_disks()
 { # NAME [GROUP_UUID]
-  local RECORD DEV TYPE ARTICLE CHOICE ITEMS=() PLAIN='' ENCRYPTED=''
-  for RECORD in $(lvm_candidates "$2"); do
-    ITEMS+=( "${RECORD%:*}" "$(nice_size "${RECORD##*:}")" off )
+  local RECORD DEV SIZE WHAT TYPE UUID ARTICLE CHOICE ITEMS=() PLAIN='' ENCRYPTED=''
+  for RECORD in $({ lvm_candidates "$2"; lvm_occupied "$2"; } | sort -V); do
+    IFS=: read -r DEV SIZE WHAT <<< "$RECORD"
+    ITEMS+=( "$DEV" "$(nice_size "$SIZE")${WHAT:+, $WHAT}" off )
   done
   if [ ${#ITEMS[@]} == 0 ]; then
     msgbox "There are no unused partitions. Create one first (step P)."
@@ -350,7 +454,7 @@ lvm_select_disks()
   fi
   while true; do
     CHOICE=$($DIALOG --title "Disks for volume group $1" --separate-output \
-      --checklist "" 0 0 0 "${ITEMS[@]}") || return 1
+      --checklist "Press Space to select, then Enter." 0 0 0 "${ITEMS[@]}") || return 1
     DISKS=( $CHOICE )
     [ ${#DISKS[@]} == 0 ] || break
     msgbox "Select at least one."
@@ -368,9 +472,29 @@ lvm_select_disks()
   fi
 
   for DEV in "${DISKS[@]}"; do
-    TYPE=$(storage_content "$DEV" 2>> "$LOG")
+    UUID=$(lvm_group_of "$DEV")
+    if [ -n "$UUID" ]; then
+      lvm_ask_give_up "$DEV" "$UUID" || return 1
+      continue
+    fi
+    # as lvm_occupied: storage_content can name a leftover signature instead
+    TYPE=$(blkid -p -s TYPE -o value "$DEV" 2> /dev/null)
+    if [ "$TYPE" != "crypto_LUKS" ]; then
+      TYPE=$(storage_content "$DEV" 2>> "$LOG")
+    fi
     case $TYPE in
       '') continue ;;
+      crypto_LUKS)
+        lvm_ask "$DEV is encrypted and locked. Using it here removes the encryption and erases everything on it.
+
+To keep the data, answer No and unlock it in step Y. Continue?" || return 1
+        OLD_LUKS+=( "$DEV" )
+        continue
+        ;;
+      LVM2_member)
+        lvm_ask "$DEV contains LVM data. Using it here erases everything on it. Continue?" || return 1
+        continue
+        ;;
       ext[234]|xfs) ARTICLE=an ;;
       *) ARTICLE=a ;;
     esac
@@ -379,10 +503,23 @@ lvm_select_disks()
 }
 
 
+# delete what the user gave up in lvm_select_disks
+lvm_give_up()
+{
+  local UUID DEV
+  for UUID in "${OLD_GROUPS[@]}"; do
+    lvm_try "Deleting volume group $(lvm_groups "$UUID" | cut -d: -f2)" lvm_remove_group "$UUID" || return
+  done
+  for DEV in "${OLD_LUKS[@]}"; do
+    lvm_try "Erasing $DEV" luks_erase_device "$DEV" || return
+  done
+}
+
+
 lvm_new_group()
 {
-  local NAME=lunar N=0 PROBLEM DISKS=()
-  if [ -z "$(lvm_candidates)" ]; then
+  local NAME=lunar N=0 PROBLEM DISKS=() OLD_GROUPS=() OLD_LUKS=()
+  if [ -z "$(lvm_candidates; lvm_occupied)" ]; then
     msgbox "There are no unused partitions. Create one first (step P)."
     return
   fi
@@ -398,15 +535,15 @@ lvm_new_group()
     [ -n "$PROBLEM" ] || break
     msgbox "$PROBLEM"
   done
-  lvm_select_disks "$NAME" &&
+  lvm_select_disks "$NAME" && lvm_give_up &&
     lvm_try "Creating volume group $NAME" lvm_create_group "$NAME" "${DISKS[@]}"
 }
 
 
 lvm_add_disk()
 { # GROUP_UUID GROUP
-  local DISKS=()
-  lvm_select_disks "$2" "$1" &&
+  local DISKS=() OLD_GROUPS=() OLD_LUKS=()
+  lvm_select_disks "$2" "$1" && lvm_give_up &&
     lvm_try "Adding a disk to volume group $2" lvm_extend_group "$1" "$2" "${DISKS[@]}"
 }
 
@@ -466,27 +603,13 @@ lvm_delete_volume()
 
 lvm_delete_group()
 { # GROUP_UUID GROUP
-  local RECORD UUID NAME SIZE FREE MISSING EXPORTED ACTIVE DEV PROBLEM VOLUMES NAMES='' QUESTION
+  local PROBLEM NAMES QUESTION
   # again: it can have changed while the menu was open
-  IFS=: read -r UUID NAME SIZE FREE MISSING EXPORTED <<< "$(lvm_groups "$1")"
-  if [ -z "$UUID" ] || ! VOLUMES=$(lvm_volumes "$1"); then
-    PROBLEM="The volumes of volume group $2 could not be determined, so it was not deleted. See $LOG."
-  else
-    PROBLEM=$(lvm_group_problem "$2" "$MISSING" "$EXPORTED" "$1")
-  fi
+  lvm_check_delete "$1" "$2"
   if [ -n "$PROBLEM" ]; then
     msgbox "$PROBLEM"
     return
   fi
-  for RECORD in $VOLUMES; do
-    IFS=: read -r UUID NAME SIZE ACTIVE DEV <<< "$RECORD"
-    PROBLEM=$(lvm_volume_problem "$NAME" "$ACTIVE" "$DEV")
-    if [ -n "$PROBLEM" ]; then
-      msgbox "$PROBLEM"
-      return
-    fi
-    NAMES+="${NAMES:+, }$NAME"
-  done
   if [ -n "$NAMES" ]; then
     QUESTION="Delete volume group $2 with its volumes $NAMES and everything on them?"
   else

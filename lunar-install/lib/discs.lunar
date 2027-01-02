@@ -129,7 +129,7 @@ raid_content()
           # not in the list of step Y
           echo "$NAME is encrypted (LUKS). $ERASE a shell$FIRST (wipefs -a $NAME)."
         else
-          echo "$NAME is encrypted (LUKS). $ERASE step Y$FIRST: unlock it, or encrypt it again if you don't have the passphrase, then choose Erase."
+          echo "$NAME is encrypted (LUKS). $ERASE step Y$FIRST: choose Erase, or encrypt it if Erase isn't offered."
         fi
         return
         ;;

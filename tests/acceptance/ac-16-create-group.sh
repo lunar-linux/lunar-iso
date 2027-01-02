@@ -43,6 +43,11 @@ t_eq "disks of group lunar1" "$S " "$(t_pvs_of lunar1)"
 t_eq "disks of group lunar" "$P " "$(t_pvs_of lunar)"
 t_new_dialogs
 
+# what is used by groups can be given up, so only a disk without partitions
+# of its own has none to offer
+t_teardown
+t_mkdisk 100 > /dev/null
+PARTITIONS=()
 block_devices init
 t_e_g 'New group'
 t_expect input --text "$W_NAME" --optional

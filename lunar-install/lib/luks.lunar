@@ -266,13 +266,30 @@ $(lvm_same_name_text "$OTHER" "$UUID")" 0 0
 }
 
 
+# not confirm: it answers No by itself when confirmations are off
+luks_ask_erase()
+{ # DEV
+  $DIALOG --defaultno --yesno "Erasing removes the encryption and all data on $1. Continue?" 0 0
+}
+
+
 luks_locked_menu()
 { # DEV
+  local OUTPUT STATUS
   case $($DIALOG --title "$1" --menu "This device is encrypted and locked." 0 0 0 \
       "Unlock" "Enter the passphrase and keep the data" \
-      "Encrypt" "Encrypt it again and erase the data") in
+      "Encrypt" "Encrypt it again and erase the data" \
+      "Erase" "Remove the encryption and all data") in
     Unlock)  luks_unlock "$1"  ;;
     Encrypt) luks_encrypt "$1" ;;
+    Erase)
+      luks_ask_erase "$1" || return
+      OUTPUT=$(luks_erase_device "$1" 2>&1)
+      STATUS=$?
+      luks_log "$OUTPUT"
+      block_devices rescan
+      [ $STATUS == 0 ] || storage_failed "Erasing $1" "$OUTPUT"
+      ;;
   esac
 }
 
@@ -289,8 +306,7 @@ luks_open_menu()
     return
   fi
   if [ "$CHOICE" == "Erase" ]; then
-    # not confirm: it answers No by itself when confirmations are off
-    $DIALOG --defaultno --yesno "Erasing removes the encryption and all data on $1. Continue?" 0 0 || return
+    luks_ask_erase "$1" || return
     WHAT="Erasing $1"
     OUTPUT=$(luks_erase "$2" 2>&1)
   else

@@ -670,7 +670,7 @@ TREE
 offered() { menu_list_devices | grep ^/dev/ | tr '\n' ' '; }
 GROUP_TEXT() { echo "/dev/sda2 is a disk of volume group ${2:-my-vg}, which step G can't delete. Erasing it can destroy all volumes of the group, also on other disks. To erase it all the same, use a shell ($1wipefs -a /dev/sda2)."; }
 SHELL_TEXT() { echo "$1 holds LVM data. Erase it in a shell first (wipefs -a $1)."; }
-Y_TEXT() { echo "$1 is encrypted (LUKS). Erase it in step Y first: unlock it, or encrypt it again if you don't have the passphrase, then choose Erase."; }
+Y_TEXT() { echo "$1 is encrypted (LUKS). Erase it in step Y first: choose Erase, or encrypt it if Erase isn't offered."; }
 
 raid_model
 eq "step W, offered" "/dev/sda3 /dev/sdc2 /dev/sdc3 /dev/sda /dev/sdb /dev/sdc /dev/sdd /dev/sde /dev/mapper/crypt0 /dev/md0 /dev/my-vg/my-lv " "$(offered)"
@@ -724,8 +724,8 @@ while IFS='|' read -r NAME TEXT; do
   RAIDARRAYS=( "md1:1:$NAME:" )
   eq "start, $NAME" "$TEXT" "$(raid_member_problem "$NAME")"
 done << ROWS
-/dev/sdc2|/dev/sdc2 is encrypted (LUKS). Remove /dev/sdc2 from the array first. Then erase /dev/sdc2 in step Y: unlock it, or encrypt it again if you don't have the passphrase, then choose Erase.
-/dev/sdc|/dev/sdc can't be used: /dev/sdc2 is encrypted (LUKS). Remove /dev/sdc from the array first. Then erase /dev/sdc2 in step Y: unlock it, or encrypt it again if you don't have the passphrase, then choose Erase.
+/dev/sdc2|/dev/sdc2 is encrypted (LUKS). Remove /dev/sdc2 from the array first. Then erase /dev/sdc2 in step Y: choose Erase, or encrypt it if Erase isn't offered.
+/dev/sdc|/dev/sdc can't be used: /dev/sdc2 is encrypted (LUKS). Remove /dev/sdc from the array first. Then erase /dev/sdc2 in step Y: choose Erase, or encrypt it if Erase isn't offered.
 /dev/sdb|/dev/sdb is encrypted (LUKS). Remove /dev/sdb from the array first. Then erase /dev/sdb in a shell (wipefs -a /dev/sdb).
 /dev/sda2|/dev/sda2 is a disk of volume group my-vg. Delete the group in step G first, which erases all its volumes.
 /dev/sdc1|

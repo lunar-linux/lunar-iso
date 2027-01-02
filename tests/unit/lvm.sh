@@ -15,7 +15,7 @@ DIALOG="dlg
 --stdout"
 GB=1073741824
 
-for lib in dialogs storage discs filesystems lvm partitions; do
+for lib in dialogs storage discs filesystems luks lvm partitions; do
   . "$HERE/../../lunar-install/lib/$lib.lunar" || exit 1
 done
 
@@ -153,6 +153,9 @@ stat()
     *) return 1 ;;
   esac
 }
+# lvm_occupied is tested on real devices: tests/integration/occupied-disks.sh
+luks_list_candidates() { :; }
+_lsblk=:
 is_storage_member() { [[ $(blkid "$1") == *_member ]]; }
 storage_stack() { of stack "$1" | tr ' ' '\t' | grep . || printf '%s\tpart\n' "$1"; }
 storage_users() { of users "$1" || echo "$1 part"; }

@@ -85,7 +85,8 @@ can be encrypted, unlocked or closed:
   not overwritten: parts of it can stay readable on the disk until new data
   replaces it. This is also true for the encrypted guided layouts. The new
   device is opened as `/dev/mapper/cryptN`.
-- **Locked**: unlock it and keep the data, or encrypt it again.
+- **Locked**: unlock it and keep the data, encrypt it again, or remove the
+  encryption and the data. The last two don't need the old passphrase.
 - **Open**: close it, or remove the encryption and the data. Both are
   refused while a volume group, step M or a RAID array uses it.
 
@@ -97,12 +98,25 @@ again. A forgotten passphrase can't be recovered.
 
 G lists the volume groups. You can:
 
-- create a group from unused partitions, RAID arrays and open encrypted
-  devices;
+- create a group from partitions, RAID arrays and open encrypted devices
+  (press Space to select them in the list, then Enter);
 - add one of these to a group;
 - create a volume, in whole GB (the largest number offered takes all free
   space);
 - delete a volume (pick it in the list) or a group.
+
+The list also has locked encrypted partitions and disks of other volume
+groups. Selecting one means **giving up everything on it**, and G asks first:
+
+- **Locked**: the encryption and the data are removed. To keep the data,
+  unlock it in step Y instead.
+- **In another group**: that whole group is deleted, also its volumes on other
+  disks. To keep it, select its volumes in step M instead. G refuses while one
+  of its volumes is selected in step M, mounted or open in step Y, and when it
+  can't change the group (see below).
+
+What has a mount point in step M, or is in a RAID array that isn't started,
+is not in the list.
 
 G warns before it mixes encrypted and unencrypted disks in one group. It
 doesn't resize volumes or take a disk out of a group: use `lvresize` or

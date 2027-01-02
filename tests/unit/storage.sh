@@ -342,7 +342,7 @@ reset
 crypt_status /dev/mapper/my--vg-my--lv
 luks_erase crypt0 2> /dev/null; eq "luks_erase" 0 $?
 eq "luks_erase: commands" \
-  $'cryptsetup close crypt0\ncryptsetup erase -q /dev/mapper/my--vg-my--lv\nwipefs -a /dev/mapper/my--vg-my--lv' \
+  $'cryptsetup close crypt0\ncryptsetup isLuks /dev/mapper/my--vg-my--lv\ncryptsetup erase -q /dev/mapper/my--vg-my--lv\nwipefs -a /dev/mapper/my--vg-my--lv' \
   "$(calls)"
 for dev in '' '(null)'; do
   reset
